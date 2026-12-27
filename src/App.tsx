@@ -203,12 +203,18 @@ export default function App() {
     chatScrollRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
-  // Poll orders status every 5 seconds for live simulation
+  // Poll orders status every 5 seconds for live simulation (pauses when tab hidden or offline)
   useEffect(() => {
+    const controller = new AbortController();
     const interval = setInterval(() => {
-      if (token) fetchOrders();
+      if (token && !document.hidden && navigator.onLine !== false) {
+        fetchOrders(token, { silent: true, signal: controller.signal });
+      }
     }, 5000);
-    return () => clearInterval(interval);
+    return () => {
+      controller.abort();
+      clearInterval(interval);
+    };
   }, [token]);
 
   async function fetchProfile(targetToken = token) {
@@ -278,14 +284,22 @@ export default function App() {
     }
   }
 
-  async function fetchOrders(targetToken = token) {
+  async function fetchOrders(
+    targetToken = token,
+    options?: { silent?: boolean; signal?: AbortSignal }
+  ) {
     try {
-      const res = await fetch(`/api/orders?token=${encodeURIComponent(targetToken)}`);
+      const res = await fetch(`/api/orders?token=${encodeURIComponent(targetToken)}`, {
+        signal: options?.signal
+      });
       const data = await res.json();
       if (res.ok && Array.isArray(data)) {
         setOrders(data);
       }
-    } catch (e) {
+    } catch (e: any) {
+      if (options?.silent || e?.name === 'AbortError' || e?.name === 'TypeError') {
+        return;
+      }
       console.error(e);
     }
   }
