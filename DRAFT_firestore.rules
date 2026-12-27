@@ -169,7 +169,7 @@ service cloud.firestore {
         allow get: if isValidId(userId)
           && isValidId(orderId)
           && isOwner(userId)
-          && existing().userId == request.auth.uid;
+          && (resource == null || existing().userId == request.auth.uid);
 
         allow list: if isOwner(userId)
           && existing().userId == request.auth.uid;
@@ -214,7 +214,7 @@ service cloud.firestore {
           && isValidId(cartId)
           && cartId == 'active'
           && isOwner(userId)
-          && existing().userId == request.auth.uid;
+          && (resource == null || existing().userId == request.auth.uid);
 
         allow list: if false;
 

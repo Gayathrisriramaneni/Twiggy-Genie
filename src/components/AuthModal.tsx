@@ -155,6 +155,11 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated, notify }: 
         setError('Google sign-in was cancelled.');
       } else if (code === 'auth/popup-blocked') {
         setError('Popup blocked by browser. Please allow popups and try again.');
+      } else if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setError(
+          `Domain "${host}" is not authorized in Firebase Authentication yet. Add it under Firebase Console → Authentication → Settings → Authorized domains, then retry.`
+        );
       } else {
         setError(err?.message || 'Google sign-in failed. Please try again.');
       }
