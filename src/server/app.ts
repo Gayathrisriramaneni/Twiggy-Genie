@@ -5,7 +5,7 @@
 import express from 'express';
 import dotenv from 'dotenv';
 import { handleEvalToken, handleMcpRequest } from './mcpServer.ts';
-import { handleAgentChat } from './agent.ts';
+import { handleAgentChat, transcribeAudio } from './agent.ts';
 import { runEvaluationSuite } from './evals.ts';
 import { getMealContext } from './context.ts';
 import {
@@ -54,11 +54,30 @@ function requireUser(req: express.Request, res: express.Response): string | null
 
 export function createApiApp(): express.Express {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '10mb' }));
 
   // Health check
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', service: 'twiggy-genie' });
+  });
+
+  // Voice order transcription via Gemini 3.5 Transcribe (works across all browsers & iframes)
+  app.post('/api/audio/transcribe', async (req, res) => {
+    try {
+      const { audioBase64, mimeType } = req.body || {};
+      if (!audioBase64 || typeof audioBase64 !== 'string') {
+        return res.status(400).json({ error: 'Missing audioBase64 payload.' });
+      }
+      if (audioBase64.length > 8 * 1024 * 1024) {
+        return res.status(413).json({ error: 'Audio clip is too large (max ~6 MB).' });
+      }
+      const text = await transcribeAudio(audioBase64, mimeType);
+      res.json({ text });
+    } catch (err: any) {
+      const msg = err?.message || 'Could not transcribe audio.';
+      const status = msg.includes('GEMINI_API_KEY') ? 503 : 500;
+      res.status(status).json({ error: msg });
+    }
   });
 
   // Auth routes (M1)
@@ -215,7 +234,8 @@ export function createApiApp(): express.Express {
   });
 
   app.post('/api/profile', (req, res) => {
-    const { token, profile } = createUserProfile(req.body || {});
+    const { password: _p, passwordHash: _ph, ...safeBody } = req.body || {};
+    const { token, profile } = createUserProfile(safeBody);
     res.json({ token, profile });
   });
 

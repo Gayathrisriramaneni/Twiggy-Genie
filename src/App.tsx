@@ -32,7 +32,8 @@ import {
   CloudSun,
   RotateCcw,
   LogIn,
-  LogOut
+  LogOut,
+  Loader2
 } from 'lucide-react';
 import GroupOrderPanel from './components/GroupOrderPanel';
 import AuthModal from './components/AuthModal';
@@ -48,6 +49,7 @@ import {
 } from './lib/firestoreSync';
 
 interface Message {
+  id?: string;
   role: 'user' | 'assistant';
   content: string;
   toolTrace?: any[];
@@ -106,9 +108,14 @@ export default function App() {
 
   // Voice ordering & contextual suggestions state
   const [isListening, setIsListening] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
   const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(false);
   const [mealContext, setMealContext] = useState<any>(null);
   const recognitionRef = useRef<any>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordTimeoutRef = useRef<number | null>(null);
   const orderStreamsRef = useRef<Map<string, EventSource>>(new Map());
   const seenStatusesRef = useRef<Set<string>>(new Set());
   const firestoreOrderStatusRef = useRef<Map<string, string>>(new Map());
@@ -340,6 +347,19 @@ export default function App() {
     return () => {
       orderStreamsRef.current.forEach((es) => es.close());
       orderStreamsRef.current.clear();
+      if (recordTimeoutRef.current !== null) {
+        window.clearTimeout(recordTimeoutRef.current);
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      }
     };
   }, []);
 
@@ -668,22 +688,23 @@ export default function App() {
     window.speechSynthesis.speak(utterance);
   }
 
-  function toggleVoiceInput() {
+  function stopMediaTracks() {
+    if (recordTimeoutRef.current !== null) {
+      window.clearTimeout(recordTimeoutRef.current);
+      recordTimeoutRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+  }
+
+  function startSpeechRecognitionFallback() {
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      notify('Voice input is not supported in this browser. Try Chrome or Edge.', 'error');
+      notify('Microphone recording is not supported in this browser.', 'error');
       return;
     }
-    if (isListening) {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore stop errors
-      }
-      setIsListening(false);
-      return;
-    }
-
     let finalTranscript = '';
     const recognition = new SpeechRecognition();
     recognition.lang = 'en-IN';
@@ -696,7 +717,6 @@ export default function App() {
       setIsListening(true);
       notify('Listening... speak your order now.', 'success');
     };
-
     recognition.onerror = (event: any) => {
       setIsListening(false);
       const code = event?.error;
@@ -712,21 +732,16 @@ export default function App() {
         notify(`Voice input error (${code || 'unknown'}).`, 'error');
       }
     };
-
     recognition.onresult = (event: any) => {
       let interim = '';
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const chunk = event.results[i][0]?.transcript || '';
-        if (event.results[i].isFinal) {
-          finalTranscript += chunk;
-        } else {
-          interim += chunk;
-        }
+        if (event.results[i].isFinal) finalTranscript += chunk;
+        else interim += chunk;
       }
       const display = (finalTranscript + interim).trim();
       if (display) setInputMessage(display);
     };
-
     recognition.onend = () => {
       setIsListening(false);
       const cleaned = finalTranscript.trim();
@@ -735,7 +750,6 @@ export default function App() {
         handleSendMessage(cleaned);
       }
     };
-
     recognitionRef.current = recognition;
     try {
       recognition.start();
@@ -745,29 +759,175 @@ export default function App() {
     }
   }
 
-  async function handleSendMessage(textToSend?: string) {
-    const text = textToSend || inputMessage;
-    if (!text.trim()) return;
+  async function transcribeAudioBlob(blob: Blob) {
+    if (blob.size < 200) {
+      notify('Recording was too short. Tap the mic, speak your order, then tap again.', 'error');
+      return;
+    }
+    setIsTranscribing(true);
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const result = typeof reader.result === 'string' ? reader.result : '';
+          const commaIdx = result.indexOf(',');
+          resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+        };
+        reader.onerror = () => reject(new Error('Could not read recorded audio.'));
+        reader.readAsDataURL(blob);
+      });
 
-    const historyPayload = messages.filter(m => !m.isOrderUpdate);
-    const assistantIndex = messages.length + 1;
+      const res = await fetch('/api/audio/transcribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          audioBase64: base64,
+          mimeType: blob.type || 'audio/webm',
+        }),
+      });
+      const data = await safeJson(res);
+      if (!res.ok || data.error) {
+        notify(data.error || 'Could not transcribe voice input.', 'error');
+        return;
+      }
+      const transcript = String(data.text || '').trim();
+      if (!transcript) {
+        notify('Could not hear anything clearly. Please try again.', 'error');
+        return;
+      }
+      setInputMessage(transcript);
+      handleSendMessage(transcript);
+    } catch (e: any) {
+      notify(e?.message || 'Voice transcription failed. Please try again.', 'error');
+    } finally {
+      setIsTranscribing(false);
+    }
+  }
+
+  async function toggleVoiceInput() {
+    if (isTranscribing) return;
+
+    if (isListening) {
+      try {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+          mediaRecorderRef.current.stop();
+        } else {
+          recognitionRef.current?.stop();
+        }
+      } catch {
+        stopMediaTracks();
+        setIsListening(false);
+      }
+      return;
+    }
+
+    // Prefer MediaRecorder + server-side Gemini 3.5 Transcribe (reliable in all browsers & iframes)
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      startSpeechRecognitionFallback();
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+
+      const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+      const chosenType = preferredTypes.find((t) => MediaRecorder.isTypeSupported?.(t)) || '';
+      const recorder = chosenType ? new MediaRecorder(stream, { mimeType: chosenType }) : new MediaRecorder(stream);
+
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (event: BlobEvent) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+      recorder.onerror = () => {
+        stopMediaTracks();
+        setIsListening(false);
+        notify('Microphone recording error. Please try again.', 'error');
+      };
+      recorder.onstop = () => {
+        const mimeType = recorder.mimeType || chosenType || 'audio/webm';
+        const blob = new Blob(audioChunksRef.current, { type: mimeType });
+        audioChunksRef.current = [];
+        mediaRecorderRef.current = null;
+        stopMediaTracks();
+        setIsListening(false);
+        transcribeAudioBlob(blob);
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsListening(true);
+      notify('Listening... speak your order, then tap the mic to send.', 'success');
+
+      recordTimeoutRef.current = window.setTimeout(() => {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+          mediaRecorderRef.current.stop();
+        }
+      }, 20000);
+    } catch (err: any) {
+      stopMediaTracks();
+      setIsListening(false);
+      const name = err?.name || '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        notify('Microphone permission blocked. Allow mic access in your browser address bar and try again.', 'error');
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        notify('No microphone found. Please connect a microphone and try again.', 'error');
+      } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+        notify('Microphone is busy in another app. Close it and try again.', 'error');
+      } else if (name === 'SecurityError') {
+        notify('Microphone access is blocked on this page. Open the app directly in a new tab over HTTPS.', 'error');
+      } else {
+        // Fallback to Web Speech API if MediaRecorder fails unexpectedly
+        startSpeechRecognitionFallback();
+      }
+    }
+  }
+
+  async function handleSendMessage(textToSend?: string) {
+    const text = (textToSend ?? inputMessage).trim();
+    if (!text || isSending) return;
+
+    const historyPayload = messages
+      .filter((m) => !m.isOrderUpdate && typeof m.content === 'string' && m.content.trim())
+      .slice(-12)
+      .map((m) => ({ role: m.role, content: m.content }));
+    const userMsgId = `u_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const assistantMsgId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
     setMessages((prev) => [
       ...prev,
-      { role: 'user', content: text },
-      { role: 'assistant', content: '', toolTrace: [] }
+      { id: userMsgId, role: 'user', content: text },
+      { id: assistantMsgId, role: 'assistant', content: '', toolTrace: [] }
     ]);
     if (!textToSend) setInputMessage('');
     setIsSending(true);
 
+    const updateAssistant = (content: string, toolTrace: any[]) => {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === assistantMsgId ? { ...m, content, toolTrace } : m))
+      );
+    };
+
     try {
+      let activeToken = token || DEFAULT_TOKEN;
+      if (activeToken !== DEFAULT_TOKEN) {
+        const check = await fetch(`/api/profile?token=${encodeURIComponent(activeToken)}`).catch(() => null);
+        if (check && check.status === 401) {
+          activeToken = await ensureFreshBackendToken();
+        }
+      }
+
       const res = await fetch('/api/agent/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text, history: historyPayload, userToken: token })
+        body: JSON.stringify({ message: text, history: historyPayload, userToken: activeToken })
       });
 
       if (!res.ok || !res.body) {
-        throw new Error('Streaming connection failed');
+        const errData = await safeJson(res);
+        throw new Error(errData?.error || `Streaming connection failed (HTTP ${res.status})`);
       }
 
       const reader = res.body.getReader();
@@ -776,15 +936,10 @@ export default function App() {
       let streamedText = '';
       let liveTrace: any[] = [];
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const parts = buffer.split('\n\n');
-        buffer = parts.pop() || '';
-
-        for (const chunk of parts) {
-          const line = chunk.trim();
+      const processChunk = (chunk: string) => {
+        const lines = chunk.split('\n');
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
           if (!line.startsWith('data:')) continue;
           let evt: any;
           try {
@@ -817,22 +972,32 @@ export default function App() {
             streamedText = evt.reply || `Error: ${evt.error}`;
           }
 
-          setMessages((prev) =>
-            prev.map((m, i) =>
-              i === assistantIndex ? { ...m, content: streamedText, toolTrace: liveTrace } : m
-            )
-          );
+          updateAssistant(streamedText, liveTrace);
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split('\n\n');
+        buffer = parts.pop() || '';
+        for (const part of parts) {
+          processChunk(part);
         }
       }
+      if (buffer.trim()) {
+        processChunk(buffer);
+      }
 
-      fetchCart();
-      fetchOrders();
+      if (!streamedText.trim()) {
+        updateAssistant('I received an empty response. Please try asking again.', liveTrace);
+      }
+
+      fetchCart(activeToken);
+      fetchOrders(activeToken);
     } catch (e: any) {
-      setMessages((prev) =>
-        prev.map((m, i) =>
-          i === assistantIndex ? { ...m, content: `Error communicating with Genie: ${e.message}` } : m
-        )
-      );
+      updateAssistant(`Error communicating with Genie: ${e?.message || 'Unknown error'}`, []);
     } finally {
       setIsSending(false);
     }
@@ -1195,21 +1360,30 @@ export default function App() {
               <div className="shrink-0 p-3.5 bg-slate-900 border-t border-slate-800 flex items-center space-x-2">
                 <button
                   onClick={toggleVoiceInput}
-                  title="Voice ordering (English / Hinglish)"
-                  className={`p-3 rounded-xl border transition-all ${
+                  disabled={isTranscribing}
+                  title={isListening ? 'Stop recording & transcribe' : isTranscribing ? 'Transcribing audio...' : 'Voice ordering (English / Hinglish)'}
+                  className={`p-3 rounded-xl border transition-all disabled:opacity-60 ${
                     isListening
                       ? 'bg-rose-500 text-white border-rose-400 animate-pulse'
+                      : isTranscribing
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
                       : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-emerald-500 hover:text-emerald-400'
                   }`}
                 >
-                  {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                  {isTranscribing ? <Loader2 className="w-4 h-4 animate-spin" /> : isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
                 </button>
                 <input
                   type="text"
                   value={inputMessage}
                   onChange={(e) => setInputMessage(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()}
-                  placeholder={isListening ? 'Listening (English / Hinglish)...' : 'Ask Genie in English or Hinglish, or tap the mic...'}
+                  placeholder={
+                    isTranscribing
+                      ? 'Transcribing your voice order...'
+                      : isListening
+                      ? 'Listening... tap mic again to send'
+                      : 'Ask Genie in English or Hinglish, or tap the mic...'
+                  }
                   className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-all"
                 />
                 <button

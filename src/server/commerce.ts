@@ -86,6 +86,7 @@ function hashPassword(password: string): string {
 }
 
 function verifyPassword(password: string, storedHash: string): boolean {
+  if (typeof password !== 'string' || typeof storedHash !== 'string') return false;
   const [salt, keyHex] = storedHash.split(':');
   if (!salt || !keyHex) return false;
   const derived = crypto.scryptSync(password, salt, 64);
@@ -124,9 +125,14 @@ function loadState() {
     const raw = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
     if (Array.isArray(raw.users)) {
       for (const u of raw.users) {
-        if (u && u.token && u.token !== defaultToken) {
-          users.set(u.token, u);
-          if (u.email) usersByEmail.set(String(u.email).toLowerCase(), u.token);
+        if (u && typeof u.token === 'string' && u.token !== defaultToken) {
+          const email = typeof u.email === 'string' ? u.email.trim().toLowerCase() : '';
+          users.set(u.token, { ...u, email: email || u.email });
+          // Only password-protected records participate in email/password login lookup.
+          // Passwordless Google/profile bridge tokens must never overwrite or block email login.
+          if (email && email !== 'user@twiggy.genie' && typeof u.passwordHash === 'string' && u.passwordHash.length > 0) {
+            usersByEmail.set(email, u.token);
+          }
         }
       }
     }
@@ -177,12 +183,14 @@ function publicProfile(profile: UserProfile): Omit<UserProfile, 'passwordHash'> 
 
 export function createUserProfile(profile: Partial<UserProfile> & { password?: string }): { token: string; profile: Omit<UserProfile, 'passwordHash'> } {
   const token = `token_${crypto.randomUUID().slice(0, 8)}`;
-  const email = (profile.email || `customer_${token}@twiggy.genie`).toLowerCase();
+  const rawEmail = typeof profile.email === 'string' ? profile.email.trim().toLowerCase() : '';
+  const email = rawEmail || `customer_${token}@twiggy.genie`;
+  const hasPassword = typeof profile.password === 'string' && profile.password.length > 0;
   const newUser: UserProfile = {
     token,
-    name: profile.name || "Customer",
+    name: (typeof profile.name === 'string' && profile.name.trim()) ? profile.name.trim() : "Customer",
     email,
-    passwordHash: profile.password ? hashPassword(profile.password) : undefined,
+    passwordHash: hasPassword ? hashPassword(profile.password!) : undefined,
     diet: profile.diet || "veg",
     allergens: Array.from(new Set((profile.allergens || []).map(a => normalizeAllergen(a)).filter(Boolean))),
     city: profile.city || "Bengaluru",
@@ -190,12 +198,10 @@ export function createUserProfile(profile: Partial<UserProfile> & { password?: s
     address: profile.address || `100 Indiranagar, ${profile.city || 'Bengaluru'}`
   };
   users.set(token, newUser);
-  if (profile.email) {
-    const existingToken = usersByEmail.get(email);
-    const existingUser = existingToken ? users.get(existingToken) : undefined;
-    if (profile.password || !existingUser?.passwordHash) {
-      usersByEmail.set(email, token);
-    }
+  // Only register email/password accounts in usersByEmail so passwordless Google/session
+  // bridge tokens never overwrite existing logins or block email signup.
+  if (rawEmail && newUser.passwordHash && rawEmail !== 'user@twiggy.genie') {
+    usersByEmail.set(rawEmail, token);
   }
   saveState();
   return { token, profile: publicProfile(newUser) };
@@ -211,8 +217,8 @@ export function signupUser(input: {
   budget?: number;
   address?: string;
 }): { token: string; profile: Omit<UserProfile, 'passwordHash'> } {
-  const email = (input.email || '').trim().toLowerCase();
-  if (!email || !input.password || input.password.length < 6) {
+  const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
+  if (!email || !email.includes('@') || typeof input?.password !== 'string' || input.password.length < 6) {
     throw new Error("Valid email and password (min 6 characters) are required.");
   }
   if (usersByEmail.has(email)) {
@@ -222,9 +228,20 @@ export function signupUser(input: {
 }
 
 export function loginUser(emailRaw: string, password: string): { token: string; profile: Omit<UserProfile, 'passwordHash'> } {
-  const email = (emailRaw || '').trim().toLowerCase();
+  const email = typeof emailRaw === 'string' ? emailRaw.trim().toLowerCase() : '';
+  if (!email || typeof password !== 'string' || password.length === 0) {
+    throw new Error("Invalid email or password.");
+  }
   const token = usersByEmail.get(email);
-  if (!token) throw new Error("Invalid email or password.");
+  if (!token) {
+    const hasPasswordlessAccount = Array.from(users.values()).some(
+      (u) => typeof u.email === 'string' && u.email.trim().toLowerCase() === email && !u.passwordHash
+    );
+    if (hasPasswordlessAccount) {
+      throw new Error("This email is linked to Google Sign-In. Please click 'Continue with Google' to log in, or create a password via Sign Up.");
+    }
+    throw new Error("Invalid email or password.");
+  }
   const user = users.get(token);
   if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
     throw new Error("Invalid email or password.");
