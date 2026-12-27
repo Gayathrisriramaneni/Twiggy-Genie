@@ -211,10 +211,10 @@ export default function App() {
     return () => clearInterval(interval);
   }, [token]);
 
-  async function fetchProfile() {
+  async function fetchProfile(targetToken = token) {
     try {
-      const res = await fetch(`/api/profile?token=${encodeURIComponent(token)}`);
-      if (res.status === 401 && token !== DEFAULT_TOKEN) {
+      const res = await fetch(`/api/profile?token=${encodeURIComponent(targetToken)}`);
+      if (res.status === 401 && targetToken !== DEFAULT_TOKEN) {
         setToken(DEFAULT_TOKEN);
         setOrderPreview(null);
         notify('Session expired after restart. Switched back to demo account.', 'error');
@@ -227,16 +227,27 @@ export default function App() {
     }
   }
 
+  function resetOrderStreams() {
+    orderStreamsRef.current.forEach((es) => es.close());
+    orderStreamsRef.current.clear();
+    seenStatusesRef.current.clear();
+  }
+
   function handleAuthenticated(newToken: string, newProfile: any) {
+    resetOrderStreams();
     setOrderPreview(null);
     setOrders([]);
     setCart({ items: [] });
     setToken(newToken);
     setProfile(newProfile);
     if (newProfile?.city) setSearchCity(newProfile.city);
+    // Explicitly fetch immediately so logging back into the same token still restores previous orders
+    fetchCart(newToken);
+    fetchOrders(newToken);
   }
 
   function handleSignOut() {
+    resetOrderStreams();
     setOrderPreview(null);
     setOrders([]);
     setCart({ items: [] });
@@ -246,12 +257,15 @@ export default function App() {
     } catch {
       // ignore
     }
+    fetchProfile(DEFAULT_TOKEN);
+    fetchCart(DEFAULT_TOKEN);
+    fetchOrders(DEFAULT_TOKEN);
     notify('Signed out. Switched back to demo user.', 'success');
   }
 
-  async function fetchCart() {
+  async function fetchCart(targetToken = token) {
     try {
-      const res = await fetch(`/api/cart?token=${encodeURIComponent(token)}`);
+      const res = await fetch(`/api/cart?token=${encodeURIComponent(targetToken)}`);
       const data = await res.json();
       if (res.ok && Array.isArray(data?.items)) {
         setCart(data);
@@ -264,11 +278,13 @@ export default function App() {
     }
   }
 
-  async function fetchOrders() {
+  async function fetchOrders(targetToken = token) {
     try {
-      const res = await fetch(`/api/orders?token=${token}`);
+      const res = await fetch(`/api/orders?token=${encodeURIComponent(targetToken)}`);
       const data = await res.json();
-      if (Array.isArray(data)) setOrders(data);
+      if (res.ok && Array.isArray(data)) {
+        setOrders(data);
+      }
     } catch (e) {
       console.error(e);
     }
@@ -637,16 +653,35 @@ export default function App() {
         </nav>
 
         <div className="flex items-center space-x-2 shrink-0">
-          <button
-            onClick={() => setShowAuthModal(true)}
-            className="bg-slate-800 hover:bg-slate-700 px-3 py-2 rounded-xl border border-slate-700 flex items-center space-x-1.5 text-xs lg:text-sm font-medium text-slate-200 transition-all whitespace-nowrap"
-            title="Sign in or create account"
-          >
-            <LogIn className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span className="hidden sm:inline max-w-[100px] truncate">
-              {token === DEFAULT_TOKEN ? 'Sign In' : profile?.name || 'Account'}
-            </span>
-          </button>
+          {token === DEFAULT_TOKEN ? (
+            <button
+              onClick={() => setShowAuthModal(true)}
+              className="bg-slate-800 hover:bg-slate-700 px-3 py-2 rounded-xl border border-slate-700 flex items-center space-x-1.5 text-xs lg:text-sm font-medium text-slate-200 transition-all whitespace-nowrap"
+              title="Sign in or create account"
+            >
+              <LogIn className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span className="hidden sm:inline">Sign In</span>
+            </button>
+          ) : (
+            <div className="flex items-center space-x-1.5">
+              <button
+                onClick={() => setShowAuthModal(true)}
+                className="bg-slate-800 hover:bg-slate-700 px-3 py-2 rounded-xl border border-slate-700 flex items-center space-x-1.5 text-xs lg:text-sm font-medium text-slate-200 transition-all whitespace-nowrap"
+                title="Switch account"
+              >
+                <User className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="hidden sm:inline max-w-[90px] truncate">{profile?.name || 'Account'}</span>
+              </button>
+              <button
+                onClick={handleSignOut}
+                className="bg-rose-500/10 hover:bg-rose-500/20 px-2.5 py-2 rounded-xl border border-rose-500/30 flex items-center space-x-1 text-xs font-medium text-rose-300 transition-all whitespace-nowrap"
+                title="Log out"
+              >
+                <LogOut className="w-4 h-4 shrink-0" />
+                <span className="hidden md:inline">Logout</span>
+              </button>
+            </div>
+          )}
           <button
             onClick={() => setShowCartDrawer(true)}
             className="relative bg-slate-800 hover:bg-slate-700 px-3 py-2 rounded-xl border border-slate-700 flex items-center space-x-1.5 transition-all whitespace-nowrap"
@@ -1083,7 +1118,7 @@ export default function App() {
                 <p className="text-slate-400 text-sm mt-1">Orders automatically progress through PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED.</p>
               </div>
               <button
-                onClick={fetchOrders}
+                onClick={() => fetchOrders()}
                 className="bg-slate-800 hover:bg-slate-700 text-slate-200 px-4 py-2.5 rounded-xl text-sm font-medium border border-slate-700"
               >
                 Refresh Orders
