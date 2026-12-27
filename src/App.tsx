@@ -241,11 +241,16 @@ export default function App() {
 
   async function fetchCart() {
     try {
-      const res = await fetch(`/api/cart?token=${token}`);
+      const res = await fetch(`/api/cart?token=${encodeURIComponent(token)}`);
       const data = await res.json();
-      setCart(data);
+      if (res.ok && Array.isArray(data?.items)) {
+        setCart(data);
+      } else {
+        setCart({ items: [] });
+      }
     } catch (e) {
       console.error(e);
+      setCart({ items: [] });
     }
   }
 
@@ -769,7 +774,7 @@ export default function App() {
                   </div>
                   <div className="flex justify-between py-1.5 border-b border-slate-800">
                     <span className="text-slate-400">Allergens Blocked</span>
-                    <span className="text-rose-400 font-medium">{profile.allergens.join(', ') || 'None'}</span>
+                    <span className="text-rose-400 font-medium">{(profile?.allergens || []).join(', ') || 'None'}</span>
                   </div>
                   <div className="flex justify-between py-1.5 border-b border-slate-800">
                     <span className="text-slate-400">Current City</span>
@@ -833,11 +838,11 @@ export default function App() {
                   </button>
                 </div>
 
-                {cart.items?.length === 0 ? (
+                {!(cart?.items?.length > 0) ? (
                   <p className="text-slate-500 text-sm text-center py-6">Your cart is empty.</p>
                 ) : (
                   <div className="space-y-3">
-                    {cart.items.map((item: any, ii: number) => (
+                    {(cart?.items || []).map((item: any, ii: number) => (
                       <div key={ii} className="flex justify-between items-center text-sm py-1.5 border-b border-slate-800/60">
                         <div className="truncate pr-2">
                           <span className="font-medium text-slate-200">{item.dish.name}</span>
@@ -849,7 +854,7 @@ export default function App() {
                     <div className="pt-3 flex justify-between items-center font-bold">
                       <span>Total:</span>
                       <span className="text-emerald-400">
-                        ₹{cart.items.reduce((sum: number, i: any) => sum + i.dish.price * i.quantity, 0)}
+                        ₹{(cart?.items || []).reduce((sum: number, i: any) => sum + i.dish.price * i.quantity, 0)}
                       </span>
                     </div>
                     <button
@@ -872,7 +877,7 @@ export default function App() {
                   <div className="text-xs text-slate-300">
                     <span className="font-semibold text-slate-100">{orders[orders.length - 1].restaurantName}</span>
                     <div className="text-slate-400 mt-0.5 truncate">
-                      {orders[orders.length - 1].items.map((i: any) => i.dish.name).join(', ')}
+                      {(orders[orders.length - 1]?.items || []).map((i: any) => i.dish.name).join(', ')}
                     </div>
                   </div>
                   <button
@@ -1094,7 +1099,7 @@ export default function App() {
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm bg-slate-950/60 p-4 rounded-xl border border-slate-800/80">
                       <div>
                         <span className="text-slate-400 block text-xs mb-1">Items Ordered:</span>
-                        {ord.items.map((i: any, ii: number) => (
+                        {(ord?.items || []).map((i: any, ii: number) => (
                           <div key={ii} className="text-slate-200 flex justify-between py-0.5">
                             <span>{i.dish.name} x{i.quantity}</span>
                             <span className="text-emerald-400">₹{i.dish.price * i.quantity}</span>
@@ -1162,7 +1167,7 @@ export default function App() {
                     Detailed Intent Results ({evalResult.totalEvaluated} evaluated)
                   </div>
                   <div className="divide-y divide-slate-800/60 max-h-96 overflow-y-auto">
-                    {evalResult.results.map((r: any, ri: number) => (
+                    {(evalResult?.results || []).map((r: any, ri: number) => (
                       <div key={ri} className="px-6 py-4 flex items-center justify-between text-sm">
                         <div>
                           <span className="font-medium text-slate-200 block">{r.intent}</span>
@@ -1287,11 +1292,11 @@ Response:
             </div>
 
             <div className="flex-1 overflow-y-auto py-4 space-y-4">
-              {cart.items?.length === 0 ? (
+              {!(cart?.items?.length > 0) ? (
                 <div className="text-center py-20 text-slate-500">Your cart is empty</div>
               ) : (
                 <>
-                  {cart.items.map((item: any, ii: number) => (
+                  {(cart?.items || []).map((item: any, ii: number) => (
                     <div key={ii} className="flex justify-between items-center bg-slate-950/60 p-4 rounded-xl border border-slate-800">
                       <div>
                         <h4 className="font-semibold text-slate-200 text-sm">{item.dish.name}</h4>
