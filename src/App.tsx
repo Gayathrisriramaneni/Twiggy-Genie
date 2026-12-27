@@ -115,6 +115,78 @@ export default function App() {
   const firestoreOrdersListRef = useRef<any[]>([]);
   const hydratedUidRef = useRef<string | null>(null);
   const rehydratingTokenRef = useRef<boolean>(false);
+  const firebaseUserRef = useRef(firebaseUser);
+  firebaseUserRef.current = firebaseUser;
+
+  const SAVED_PROFILE_KEY = 'twiggy_saved_profile';
+  const SAVED_ORDERS_PREFIX = 'twiggy_saved_orders:';
+
+  async function safeJson(res: Response): Promise<any> {
+    const text = await res.text();
+    if (!text) return {};
+    try {
+      return JSON.parse(text);
+    } catch {
+      return {};
+    }
+  }
+
+  function loadSavedProfile(): any | null {
+    try {
+      const raw = localStorage.getItem(SAVED_PROFILE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveLocalProfile(p: any) {
+    if (!p || typeof p !== 'object') return;
+    try {
+      const { passwordHash: _omit, password: _omit2, ...safe } = p;
+      localStorage.setItem(SAVED_PROFILE_KEY, JSON.stringify(safe));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function clearLocalProfile() {
+    try {
+      localStorage.removeItem(SAVED_PROFILE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function getSavedOrdersKey(email?: string): string | null {
+    const clean = String(email || '').trim().toLowerCase();
+    return clean ? `${SAVED_ORDERS_PREFIX}${clean}` : null;
+  }
+
+  function loadSavedOrders(email?: string): any[] {
+    const key = getSavedOrdersKey(email);
+    if (!key) return [];
+    try {
+      const raw = localStorage.getItem(key);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function persistLocalOrders(email: string | undefined, list: any[]) {
+    const key = getSavedOrdersKey(email);
+    if (!key || !Array.isArray(list)) return;
+    try {
+      const safeList = list.slice(0, 50).map((o) => ({ ...o, source: o?.source || 'local' }));
+      localStorage.setItem(key, JSON.stringify(safeList));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
 
   // Toast notification state
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
@@ -136,18 +208,19 @@ export default function App() {
     }
   }, []);
 
-  // Load profile, cart, orders and persist token
+  // Load profile, cart, orders and persist token (wait for authReady before checking token validity)
   useEffect(() => {
+    if (!authReady) return;
     try {
       localStorage.setItem('twiggy_token', token);
     } catch {
       // ignore storage quota errors
     }
-    fetchProfile();
-    fetchCart();
-    fetchOrders();
+    fetchProfile(token);
+    fetchCart(token);
+    fetchOrders(token);
     fetchRestaurants();
-  }, [token]);
+  }, [token, authReady]);
 
   // Hydrate cloud profile, orders, and cart when Firebase Auth resolves
   useEffect(() => {
@@ -209,13 +282,17 @@ export default function App() {
   // Subscribe to SSE live order tracking and push status transitions into Genie chat (G3)
   useEffect(() => {
     for (const ord of orders) {
+      if (!ord?.id) continue;
       if (ord.status === 'DELIVERED' || ord.status === 'CANCELLED') continue;
+      // Skip persisted cloud/local orders that do not have an active in-memory simulator
+      if (ord.source === 'firestore' || ord.source === 'local') continue;
       if (orderStreamsRef.current.has(ord.id)) continue;
 
-      const es = new EventSource(`/api/orders/${ord.id}/stream?token=${encodeURIComponent(token)}`);
+      const es = new EventSource(`/api/orders/${encodeURIComponent(ord.id)}/stream?token=${encodeURIComponent(token)}`);
       es.onmessage = (evt) => {
         try {
           const updated = JSON.parse(evt.data);
+          if (!updated?.id || !updated?.status) return;
           const key = `${updated.id}:${updated.status}`;
           if (!seenStatusesRef.current.has(key)) {
             seenStatusesRef.current.add(key);
@@ -224,15 +301,16 @@ export default function App() {
               {
                 role: 'assistant',
                 isOrderUpdate: true,
-                content: `📦 Live Order Update · ${updated.id} (${updated.restaurantName}): ${updated.status.replace(/_/g, ' ')} · ETA ~${updated.etaMinutes} mins`
+                content: `📦 Live Order Update · ${updated.id} (${updated.restaurantName || 'Restaurant'}): ${String(updated.status).replace(/_/g, ' ')} · ETA ~${updated.etaMinutes ?? 0} mins`
               }
             ]);
-            if (firebaseUser) {
+            const activeFbUser = firebaseUserRef.current;
+            if (activeFbUser) {
               const prevStatus = firestoreOrderStatusRef.current.get(updated.id);
               if (prevStatus && prevStatus !== updated.status && !isTerminalStatus(prevStatus)) {
                 firestoreOrderStatusRef.current.set(updated.id, updated.status);
                 updateOrderStatusInFirestore(
-                  firebaseUser.uid,
+                  activeFbUser.uid,
                   updated.id,
                   prevStatus,
                   updated.status,
@@ -281,6 +359,7 @@ export default function App() {
 
   // Poll orders status every 5 seconds for live simulation (pauses when tab hidden or offline)
   useEffect(() => {
+    if (!authReady) return;
     const controller = new AbortController();
     const interval = setInterval(() => {
       if (token && !document.hidden && navigator.onLine !== false) {
@@ -291,7 +370,7 @@ export default function App() {
       controller.abort();
       clearInterval(interval);
     };
-  }, [token]);
+  }, [token, authReady, firebaseUser?.uid]);
 
   function mergeOrders(liveOrders: any[], cloudOrders: any[]): any[] {
     const byId = new Map<string, any>();
@@ -315,7 +394,7 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(fsProfile),
       });
-      const data = await res.json();
+      const data = await safeJson(res);
       if (res.ok && data?.token) {
         setToken(data.token);
         return data.token;
@@ -332,12 +411,24 @@ export default function App() {
     try {
       const res = await fetch(`/api/profile?token=${encodeURIComponent(targetToken)}`);
       if (res.status === 401 && targetToken !== DEFAULT_TOKEN) {
-        // If signed in with Firebase Auth, silently restore backend MCP session from Firestore
-        if (firebaseUser) {
-          const fsProfile = await ensureUserProfile(firebaseUser);
+        const activeFbUser = firebaseUserRef.current;
+        if (activeFbUser) {
+          const fsProfile = await ensureUserProfile(activeFbUser);
           setProfile(fsProfile);
+          saveLocalProfile(fsProfile);
           await bridgeFirestoreProfileToToken(fsProfile);
           return;
+        }
+        // Restore email user's non-sensitive session profile seamlessly after server restart/cold start
+        const savedProfile = loadSavedProfile();
+        if (savedProfile?.email) {
+          setProfile(savedProfile);
+          const restoredOrders = loadSavedOrders(savedProfile.email);
+          if (restoredOrders.length > 0) {
+            setOrders((prev) => mergeOrders(prev, restoredOrders));
+          }
+          const newToken = await bridgeFirestoreProfileToToken(savedProfile);
+          if (newToken) return;
         }
         try {
           localStorage.removeItem('twiggy_token');
@@ -346,11 +437,15 @@ export default function App() {
         }
         setToken(DEFAULT_TOKEN);
         setOrderPreview(null);
-        notify('Session expired. Switched back to demo account — please sign in again.', 'error');
         return;
       }
-      const data = await res.json();
-      if (res.ok && !data.error) setProfile(data);
+      const data = await safeJson(res);
+      if (res.ok && data && !data.error && data.diet) {
+        setProfile(data);
+        if (targetToken !== DEFAULT_TOKEN) {
+          saveLocalProfile(data);
+        }
+      }
     } catch (e: any) {
       if (e?.name === 'AbortError' || e?.name === 'TypeError') return;
       console.error(e);
@@ -366,12 +461,15 @@ export default function App() {
   function handleAuthenticated(newToken: string, newProfile: any) {
     resetOrderStreams();
     setOrderPreview(null);
-    setOrders(firestoreOrdersListRef.current);
+    const localBackup = loadSavedOrders(newProfile?.email);
+    setOrders(mergeOrders(firestoreOrdersListRef.current, localBackup));
     setCart({ items: [] });
     setToken(newToken);
-    setProfile(newProfile);
-    if (newProfile?.city) setSearchCity(newProfile.city);
-    // Explicitly fetch immediately so logging back into the same token still restores previous orders
+    if (newProfile) {
+      setProfile(newProfile);
+      saveLocalProfile(newProfile);
+      if (newProfile?.city) setSearchCity(newProfile.city);
+    }
     fetchCart(newToken);
     fetchOrders(newToken);
   }
@@ -384,7 +482,8 @@ export default function App() {
     hydratedUidRef.current = null;
     firestoreOrderStatusRef.current.clear();
     firestoreOrdersListRef.current = [];
-    if (firebaseUser) {
+    clearLocalProfile();
+    if (firebaseUserRef.current) {
       try {
         await signOutFirebase();
       } catch (e) {
@@ -406,7 +505,7 @@ export default function App() {
   async function fetchCart(targetToken = token) {
     try {
       const res = await fetch(`/api/cart?token=${encodeURIComponent(targetToken)}`);
-      const data = await res.json();
+      const data = await safeJson(res);
       if (res.ok && Array.isArray(data?.items)) {
         setCart(data);
       } else {
@@ -419,19 +518,20 @@ export default function App() {
   }
 
   async function syncOrdersToFirestore(liveOrders: any[]) {
-    if (!firebaseUser) return;
+    const activeFbUser = firebaseUserRef.current;
+    if (!activeFbUser) return;
     for (const ord of liveOrders) {
       if (!ord?.id) continue;
       const knownStatus = firestoreOrderStatusRef.current.get(ord.id);
       if (!knownStatus) {
         firestoreOrderStatusRef.current.set(ord.id, 'PLACED');
         try {
-          await saveOrderToFirestore(firebaseUser.uid, ord);
+          await saveOrderToFirestore(activeFbUser.uid, ord);
           firestoreOrdersListRef.current = mergeOrders([ord], firestoreOrdersListRef.current);
           if (ord.status && ord.status !== 'PLACED') {
             firestoreOrderStatusRef.current.set(ord.id, ord.status);
             await updateOrderStatusInFirestore(
-              firebaseUser.uid,
+              activeFbUser.uid,
               ord.id,
               'PLACED',
               ord.status,
@@ -445,7 +545,7 @@ export default function App() {
         firestoreOrderStatusRef.current.set(ord.id, ord.status);
         firestoreOrdersListRef.current = mergeOrders([ord], firestoreOrdersListRef.current);
         updateOrderStatusInFirestore(
-          firebaseUser.uid,
+          activeFbUser.uid,
           ord.id,
           knownStatus,
           ord.status,
@@ -463,13 +563,22 @@ export default function App() {
       const res = await fetch(`/api/orders?token=${encodeURIComponent(targetToken)}`, {
         signal: options?.signal
       });
-      const data = await res.json();
+      const data = await safeJson(res);
       if (res.ok && Array.isArray(data)) {
-        if (firebaseUser) {
+        const activeFbUser = firebaseUserRef.current;
+        const email = activeFbUser?.email || profile?.email || loadSavedProfile()?.email;
+        if (activeFbUser) {
           await syncOrdersToFirestore(data);
-          setOrders(mergeOrders(data, firestoreOrdersListRef.current));
+          const merged = mergeOrders(data, firestoreOrdersListRef.current);
+          setOrders(merged);
+          persistLocalOrders(email, merged);
         } else {
-          setOrders(data);
+          const localBackup = targetToken === DEFAULT_TOKEN ? [] : loadSavedOrders(email);
+          const merged = mergeOrders(data, localBackup);
+          setOrders(merged);
+          if (targetToken !== DEFAULT_TOKEN && merged.length > 0) {
+            persistLocalOrders(email, merged);
+          }
         }
       }
     } catch (e: any) {
@@ -617,7 +726,12 @@ export default function App() {
         for (const chunk of parts) {
           const line = chunk.trim();
           if (!line.startsWith('data:')) continue;
-          const evt = JSON.parse(line.slice(5).trim());
+          let evt: any;
+          try {
+            evt = JSON.parse(line.slice(5).trim());
+          } catch {
+            continue;
+          }
 
           if (evt.type === 'tool_start') {
             liveTrace = [...liveTrace, { tool: evt.tool, args: evt.args, status: 'running' }];
@@ -671,14 +785,14 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token, dishId, quantity: 1 })
       });
-      const data = await res.json();
-      if (data.error) {
-        notify(data.error, 'error');
-      } else {
+      const data = await safeJson(res);
+      if (!res.ok || data.error) {
+        notify(data.error || 'Could not add item to cart.', 'error');
+      } else if (Array.isArray(data?.items)) {
         setCart(data);
         setShowCartDrawer(true);
-        if (firebaseUser) {
-          saveCartToFirestore(firebaseUser.uid, data).catch(() => {});
+        if (firebaseUserRef.current) {
+          saveCartToFirestore(firebaseUserRef.current.uid, data).catch(() => {});
         }
       }
     } catch (e: any) {
@@ -693,9 +807,9 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token })
       });
-      const data = await res.json();
-      if (data.error) {
-        notify(data.error, 'error');
+      const data = await safeJson(res);
+      if (!res.ok || data.error) {
+        notify(data.error || 'Could not preview order.', 'error');
       } else {
         setOrderPreview(data);
       }
@@ -712,19 +826,25 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token, confirmationId: orderPreview.confirmationId })
       });
-      const data = await res.json();
-      if (data.error) {
-        notify(data.error, 'error');
+      const data = await safeJson(res);
+      if (!res.ok || data.error) {
+        notify(data.error || 'Could not place order.', 'error');
       } else {
         notify("Order placed successfully! Tracking order status in real time.", 'success');
         setOrderPreview(null);
         setCart({ items: [] });
         setShowCartDrawer(false);
-        if (firebaseUser && data?.order?.id) {
-          firestoreOrderStatusRef.current.set(data.order.id, data.order.status || 'PLACED');
-          firestoreOrdersListRef.current = [data.order, ...firestoreOrdersListRef.current.filter((o) => o.id !== data.order.id)];
-          saveOrderToFirestore(firebaseUser.uid, data.order).catch(() => {});
-          saveCartToFirestore(firebaseUser.uid, { items: [] }).catch(() => {});
+        if (data?.order?.id) {
+          const email = firebaseUserRef.current?.email || profile?.email || loadSavedProfile()?.email;
+          if (token !== DEFAULT_TOKEN && email) {
+            persistLocalOrders(email, mergeOrders([data.order], orders));
+          }
+          if (firebaseUserRef.current) {
+            firestoreOrderStatusRef.current.set(data.order.id, data.order.status || 'PLACED');
+            firestoreOrdersListRef.current = mergeOrders([data.order], firestoreOrdersListRef.current);
+            saveOrderToFirestore(firebaseUserRef.current.uid, data.order).catch(() => {});
+            saveCartToFirestore(firebaseUserRef.current.uid, { items: [] }).catch(() => {});
+          }
         }
         fetchOrders();
         setActiveTab('orders');
@@ -887,11 +1007,11 @@ export default function App() {
           >
             <ShoppingBag className="w-4 h-4 text-emerald-400 shrink-0" />
             <span className="font-semibold text-xs lg:text-sm">
-              ₹{cart.items?.reduce((sum: number, i: any) => sum + i.dish.price * i.quantity, 0) || 0}
+              ₹{(cart?.items || []).reduce((sum: number, i: any) => sum + (i?.dish?.price || 0) * (i?.quantity || 0), 0)}
             </span>
-            {cart.items?.length > 0 && (
+            {(cart?.items?.length || 0) > 0 && (
               <span className="absolute -top-2 -right-2 bg-emerald-500 text-slate-950 text-xs font-bold w-5 h-5 rounded-full flex items-center justify-center">
-                {cart.items.reduce((sum: number, i: any) => sum + i.quantity, 0)}
+                {(cart?.items || []).reduce((sum: number, i: any) => sum + (i?.quantity || 0), 0)}
               </span>
             )}
           </button>
@@ -1058,7 +1178,7 @@ export default function App() {
                 <div className="space-y-3 text-sm">
                   <div className="flex justify-between py-1.5 border-b border-slate-800">
                     <span className="text-slate-400">Dietary Preference</span>
-                    <span className="text-emerald-400 font-medium capitalize">{profile.diet}</span>
+                    <span className="text-emerald-400 font-medium capitalize">{profile?.diet || 'veg'}</span>
                   </div>
                   <div className="flex justify-between py-1.5 border-b border-slate-800">
                     <span className="text-slate-400">Allergens Blocked</span>
@@ -1066,11 +1186,11 @@ export default function App() {
                   </div>
                   <div className="flex justify-between py-1.5 border-b border-slate-800">
                     <span className="text-slate-400">Current City</span>
-                    <span className="text-slate-200 font-medium">{profile.city}</span>
+                    <span className="text-slate-200 font-medium">{profile?.city || 'Bengaluru'}</span>
                   </div>
                   <div className="flex justify-between py-1.5 border-b border-slate-800">
                     <span className="text-slate-400">Budget Limit</span>
-                    <span className="text-slate-200 font-medium">₹{profile.budget}</span>
+                    <span className="text-slate-200 font-medium">₹{profile?.budget ?? 500}</span>
                   </div>
                 </div>
 
@@ -1133,16 +1253,16 @@ export default function App() {
                     {(cart?.items || []).map((item: any, ii: number) => (
                       <div key={ii} className="flex justify-between items-center text-sm py-1.5 border-b border-slate-800/60">
                         <div className="truncate pr-2">
-                          <span className="font-medium text-slate-200">{item.dish.name}</span>
-                          <span className="text-slate-500 text-xs block">x{item.quantity}</span>
+                          <span className="font-medium text-slate-200">{item?.dish?.name || 'Dish'}</span>
+                          <span className="text-slate-500 text-xs block">x{item?.quantity || 1}</span>
                         </div>
-                        <span className="text-emerald-400 font-semibold">₹{item.dish.price * item.quantity}</span>
+                        <span className="text-emerald-400 font-semibold">₹{(item?.dish?.price || 0) * (item?.quantity || 1)}</span>
                       </div>
                     ))}
                     <div className="pt-3 flex justify-between items-center font-bold">
                       <span>Total:</span>
                       <span className="text-emerald-400">
-                        ₹{(cart?.items || []).reduce((sum: number, i: any) => sum + i.dish.price * i.quantity, 0)}
+                        ₹{(cart?.items || []).reduce((sum: number, i: any) => sum + (i?.dish?.price || 0) * (i?.quantity || 0), 0)}
                       </span>
                     </div>
                     <button
@@ -1163,15 +1283,15 @@ export default function App() {
                     <span>Your Usual (Memory)</span>
                   </div>
                   <div className="text-xs text-slate-300">
-                    <span className="font-semibold text-slate-100">{orders[orders.length - 1].restaurantName}</span>
+                    <span className="font-semibold text-slate-100">{orders[orders.length - 1]?.restaurantName || 'Recent Restaurant'}</span>
                     <div className="text-slate-400 mt-0.5 truncate">
-                      {(orders[orders.length - 1]?.items || []).map((i: any) => i.dish.name).join(', ')}
+                      {(orders[orders.length - 1]?.items || []).map((i: any) => i?.dish?.name || 'Dish').join(', ')}
                     </div>
                   </div>
                   <button
                     onClick={() =>
                       handleSendMessage(
-                        `Reorder my usual from ${orders[orders.length - 1].restaurantName} and show me the cart preview`
+                        `Reorder my usual from ${orders[orders.length - 1]?.restaurantName || 'my last restaurant'} and show me the cart preview`
                       )
                     }
                     className="w-full bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 py-2 rounded-xl text-xs font-semibold transition-all"
@@ -1409,8 +1529,8 @@ export default function App() {
                         <span className="text-slate-400 block text-xs mb-1">Items Ordered:</span>
                         {(ord?.items || []).map((i: any, ii: number) => (
                           <div key={ii} className="text-slate-200 flex justify-between py-0.5">
-                            <span>{i.dish.name} x{i.quantity}</span>
-                            <span className="text-emerald-400">₹{i.dish.price * i.quantity}</span>
+                            <span>{i?.dish?.name || 'Dish'} x{i?.quantity || 1}</span>
+                            <span className="text-emerald-400">₹{(i?.dish?.price || 0) * (i?.quantity || 1)}</span>
                           </div>
                         ))}
                       </div>
@@ -1607,10 +1727,10 @@ Response:
                   {(cart?.items || []).map((item: any, ii: number) => (
                     <div key={ii} className="flex justify-between items-center bg-slate-950/60 p-4 rounded-xl border border-slate-800">
                       <div>
-                        <h4 className="font-semibold text-slate-200 text-sm">{item.dish.name}</h4>
-                        <span className="text-slate-400 text-xs">Qty: {item.quantity}</span>
+                        <h4 className="font-semibold text-slate-200 text-sm">{item?.dish?.name || 'Dish'}</h4>
+                        <span className="text-slate-400 text-xs">Qty: {item?.quantity || 1}</span>
                       </div>
-                      <span className="text-emerald-400 font-bold">₹{item.dish.price * item.quantity}</span>
+                      <span className="text-emerald-400 font-bold">₹{(item?.dish?.price || 0) * (item?.quantity || 1)}</span>
                     </div>
                   ))}
 
@@ -1644,12 +1764,12 @@ Response:
               )}
             </div>
 
-            {cart.items?.length > 0 && (
+            {(cart?.items?.length || 0) > 0 && (
               <div className="pt-4 border-t border-slate-800 space-y-3">
                 <div className="flex justify-between font-bold text-slate-100">
                   <span>Subtotal:</span>
                   <span className="text-emerald-400">
-                    ₹{cart.items.reduce((sum: number, i: any) => sum + i.dish.price * i.quantity, 0)}
+                    ₹{(cart?.items || []).reduce((sum: number, i: any) => sum + (i?.dish?.price || 0) * (i?.quantity || 0), 0)}
                   </span>
                 </div>
                 {!orderPreview ? (

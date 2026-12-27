@@ -12,6 +12,16 @@ interface AuthModalProps {
 
 const CITIES = ['Bengaluru', 'Mumbai', 'Delhi', 'Hyderabad', 'Chennai', 'Pune'];
 
+async function safeReadJson(res: Response): Promise<any> {
+  const text = await res.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { error: `Server returned status ${res.status}. Please try again.` };
+  }
+}
+
 export default function AuthModal({ isOpen, onClose, onAuthenticated, notify }: AuthModalProps) {
   const { signInWithGoogle, signingIn } = useFirebaseAuth();
   const [mode, setMode] = useState<'login' | 'signup'>('login');
@@ -58,8 +68,8 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated, notify }: 
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: email.trim(), password })
         });
-        const data = await res.json();
-        if (!res.ok) {
+        const data = await safeReadJson(res);
+        if (!res.ok || !data?.token) {
           setError(data.error || 'Invalid email or password.');
           return;
         }
@@ -95,8 +105,8 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated, notify }: 
             address: address.trim() || `100 MG Road, ${city}`
           })
         });
-        const data = await res.json();
-        if (!res.ok) {
+        const data = await safeReadJson(res);
+        if (!res.ok || !data?.token) {
           setError(data.error || 'Could not create account.');
           return;
         }
@@ -141,7 +151,7 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated, notify }: 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(fsProfile),
       });
-      const data = await res.json();
+      const data = await safeReadJson(res);
       if (!res.ok || !data?.token) {
         throw new Error(data?.error || 'Could not initialize ordering session.');
       }

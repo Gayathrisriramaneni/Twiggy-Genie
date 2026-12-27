@@ -191,7 +191,11 @@ export function createUserProfile(profile: Partial<UserProfile> & { password?: s
   };
   users.set(token, newUser);
   if (profile.email) {
-    usersByEmail.set(email, token);
+    const existingToken = usersByEmail.get(email);
+    const existingUser = existingToken ? users.get(existingToken) : undefined;
+    if (profile.password || !existingUser?.passwordHash) {
+      usersByEmail.set(email, token);
+    }
   }
   saveState();
   return { token, profile: publicProfile(newUser) };
