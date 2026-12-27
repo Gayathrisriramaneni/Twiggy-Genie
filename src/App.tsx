@@ -397,6 +397,11 @@ export default function App() {
       const data = await safeJson(res);
       if (res.ok && data?.token) {
         setToken(data.token);
+        try {
+          localStorage.setItem('twiggy_token', data.token);
+        } catch {
+          // ignore
+        }
         return data.token;
       }
       return null;
@@ -405,6 +410,61 @@ export default function App() {
     } finally {
       rehydratingTokenRef.current = false;
     }
+  }
+
+  async function ensureFreshBackendToken(): Promise<string> {
+    const activeFbUser = firebaseUserRef.current;
+    if (activeFbUser) {
+      try {
+        const fsProfile = await ensureUserProfile(activeFbUser);
+        setProfile(fsProfile);
+        saveLocalProfile(fsProfile);
+        const fresh = await bridgeFirestoreProfileToToken(fsProfile);
+        if (fresh) return fresh;
+      } catch {
+        // fall through to saved/default profile
+      }
+    }
+    const saved = loadSavedProfile();
+    if (saved?.email) {
+      const fresh = await bridgeFirestoreProfileToToken(saved);
+      if (fresh) return fresh;
+    }
+    setToken(DEFAULT_TOKEN);
+    try {
+      localStorage.setItem('twiggy_token', DEFAULT_TOKEN);
+    } catch {
+      // ignore
+    }
+    return DEFAULT_TOKEN;
+  }
+
+  async function fetchWithSession(
+    url: string,
+    buildBody: (activeToken: string) => Record<string, unknown>
+  ): Promise<{ res: Response; data: any; activeToken: string }> {
+    let activeToken = token || DEFAULT_TOKEN;
+    let res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${activeToken}`,
+      },
+      body: JSON.stringify(buildBody(activeToken)),
+    });
+    if (res.status === 401) {
+      activeToken = await ensureFreshBackendToken();
+      res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${activeToken}`,
+        },
+        body: JSON.stringify(buildBody(activeToken)),
+      });
+    }
+    const data = await safeJson(res);
+    return { res, data, activeToken };
   }
 
   async function fetchProfile(targetToken = token) {
@@ -780,12 +840,11 @@ export default function App() {
 
   async function handleAddToCart(dishId: string) {
     try {
-      const res = await fetch('/api/cart/add', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, dishId, quantity: 1 })
-      });
-      const data = await safeJson(res);
+      const { res, data } = await fetchWithSession('/api/cart/add', (activeToken) => ({
+        token: activeToken,
+        dishId,
+        quantity: 1,
+      }));
       if (!res.ok || data.error) {
         notify(data.error || 'Could not add item to cart.', 'error');
       } else if (Array.isArray(data?.items)) {
@@ -802,12 +861,27 @@ export default function App() {
 
   async function handlePreviewOrder() {
     try {
-      const res = await fetch('/api/order/preview', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token })
-      });
-      const data = await safeJson(res);
+      let { res, data, activeToken } = await fetchWithSession('/api/order/preview', (t) => ({
+        token: t,
+      }));
+      // If server lost ephemeral cart after restart/cold start, replay current client cart once
+      if (!res.ok && String(data?.error || '').toLowerCase().includes('cart is empty') && (cart?.items?.length || 0) > 0) {
+        for (const item of cart.items) {
+          const dishId = item?.dishId || item?.dish?.id;
+          if (!dishId) continue;
+          await fetch('/api/cart/add', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${activeToken}`,
+            },
+            body: JSON.stringify({ token: activeToken, dishId, quantity: item?.quantity || 1 }),
+          });
+        }
+        const retried = await fetchWithSession('/api/order/preview', (t) => ({ token: t }));
+        res = retried.res;
+        data = retried.data;
+      }
       if (!res.ok || data.error) {
         notify(data.error || 'Could not preview order.', 'error');
       } else {
@@ -821,12 +895,10 @@ export default function App() {
   async function handlePlaceOrder() {
     if (!orderPreview) return;
     try {
-      const res = await fetch('/api/order/place', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, confirmationId: orderPreview.confirmationId })
-      });
-      const data = await safeJson(res);
+      const { res, data, activeToken } = await fetchWithSession('/api/order/place', (t) => ({
+        token: t,
+        confirmationId: orderPreview.confirmationId,
+      }));
       if (!res.ok || data.error) {
         notify(data.error || 'Could not place order.', 'error');
       } else {
@@ -836,7 +908,7 @@ export default function App() {
         setShowCartDrawer(false);
         if (data?.order?.id) {
           const email = firebaseUserRef.current?.email || profile?.email || loadSavedProfile()?.email;
-          if (token !== DEFAULT_TOKEN && email) {
+          if (activeToken !== DEFAULT_TOKEN && email) {
             persistLocalOrders(email, mergeOrders([data.order], orders));
           }
           if (firebaseUserRef.current) {
@@ -846,7 +918,7 @@ export default function App() {
             saveCartToFirestore(firebaseUserRef.current.uid, { items: [] }).catch(() => {});
           }
         }
-        fetchOrders();
+        fetchOrders(activeToken);
         setActiveTab('orders');
       }
     } catch (e: any) {
