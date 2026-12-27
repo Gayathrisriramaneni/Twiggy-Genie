@@ -125,7 +125,7 @@ Note: `npm run eval` exercises the **deterministic MCP tool pipeline** directly 
 | Average tool calls | 3.9 |
 | Average latency (tool pipeline) | 1 ms |
 | Estimated LLM cost (if via Gemini Flash) | $0.0300 |
-| Automated unit tests (`npm test`) | 8/8 passing |
+| Automated unit tests (`npm test`) | 9/9 passing |
 
 ## Feature Status
 
@@ -134,9 +134,14 @@ Note: `npm run eval` exercises the **deterministic MCP tool pipeline** directly 
 | Auth (`signup`, `login`, `scrypt`, `/api/eval/token`) & per-user isolation | Done |
 | Commerce API (120 restaurants, 3,000 dishes, filters, ETA, lifecycle simulator, closed-restaurant rules) | Done |
 | MCP server (`/mcp`, 8 exact tools, Bearer auth, `structuredContent`, handshake methods) | Done |
-| Genie web agent (multi-step tool calling, visible trace, live cart drawer, preference memory) | Done |
+| Genie web agent (streaming SSE replies, live tool-call trace, live cart drawer) | Done |
+| Preference memory ("Your Usual" 1-click reorder from past orders) | Done |
+| Live order tracking pushed into chat via SSE (`/api/orders/:id/stream`) | Done |
 | Code-level guardrails (allergens, veg/Jain diet, closed restaurants, ₹2,000 flag, confirmation ID, injection stripping) | Done |
-| Live order tracking SSE endpoint (`/api/orders/:id/stream`) | Done |
+| **Bonus:** Voice ordering (speech-to-text input + spoken replies via Web Speech API, `en-IN`) | Done |
+| **Bonus:** Hinglish ordering & responses | Done |
+| **Bonus:** Shareable Group Orders (`?group=CODE`) with per-member guardrails & split-bill calculator | Done |
+| **Bonus:** Time-of-day (IST) & city weather contextual smart suggestions (`/api/context`) | Done |
 | Reproducible eval script + unit test suite | Done |
 | Persistent database (Postgres/Firestore) instead of in-memory store | Next step |
 | True LLM-in-the-loop eval mode (with Gemini token/cost telemetry) | Next step |

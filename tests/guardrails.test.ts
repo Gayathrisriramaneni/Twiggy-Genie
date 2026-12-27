@@ -107,3 +107,38 @@ test('search_restaurants respects vegOnly, jainFriendly, maxPrice, and maxEta fi
     assert.ok(rDishes.some((d) => d.isVeg && d.price <= 300 && d.prepTime + r.deliveryEtaBase <= 45));
   }
 });
+
+test('group orders enforce per-member allergen/diet guardrails and split bills accurately', async () => {
+  const { createGroupOrder, addGroupOrderItem, getGroupOrderSummary } = await import('../src/server/groupOrders.js');
+  const openRest = restaurants.find((r) => r.isOpen && r.city === 'Bengaluru')!;
+  const group = createGroupOrder({
+    hostToken: 'host_tok',
+    hostName: 'Host',
+    city: 'Bengaluru',
+    restaurantId: openRest.id
+  });
+
+  const restDishes = dishes.filter((d) => d.restaurantId === openRest.id);
+  const safeVeg = restDishes.find((d) => d.isVeg && !d.allergens.includes('peanuts'))!;
+  const peanutDish = restDishes.find((d) => d.allergens.includes('peanuts'));
+  const nonVeg = restDishes.find((d) => !d.isVeg);
+
+  addGroupOrderItem(group.code, { memberName: 'Asha', dishId: safeVeg.id, quantity: 1, diet: 'veg', allergens: ['peanuts'] });
+  if (peanutDish) {
+    assert.throws(
+      () => addGroupOrderItem(group.code, { memberName: 'Asha', dishId: peanutDish.id, quantity: 1, diet: 'veg', allergens: ['peanuts'] }),
+      /SAFETY BLOCK/i
+    );
+  }
+  if (nonVeg) {
+    assert.throws(
+      () => addGroupOrderItem(group.code, { memberName: 'Asha', dishId: nonVeg.id, quantity: 1, diet: 'veg', allergens: [] }),
+      /SAFETY BLOCK/i
+    );
+  }
+
+  const summary = getGroupOrderSummary(group.code);
+  assert.equal(summary.split.length, 1);
+  assert.equal(summary.split[0].memberName, 'Asha');
+  assert.equal(summary.split[0].itemsTotal, safeVeg.price);
+});

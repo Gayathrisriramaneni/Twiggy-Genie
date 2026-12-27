@@ -23,17 +23,27 @@ import {
   Minus,
   UtensilsCrossed,
   Check,
-  AlertTriangle
+  AlertTriangle,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
+  Users,
+  CloudSun,
+  RotateCcw
 } from 'lucide-react';
+import GroupOrderPanel from './components/GroupOrderPanel';
 
 interface Message {
   role: 'user' | 'assistant';
   content: string;
   toolTrace?: any[];
+  isOrderUpdate?: boolean;
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'chat' | 'restaurants' | 'orders' | 'evals' | 'mcp'>('chat');
+  const [activeTab, setActiveTab] = useState<'chat' | 'restaurants' | 'orders' | 'group' | 'evals' | 'mcp'>('chat');
+  const [initialGroupCode, setInitialGroupCode] = useState<string>('');
   const [token, setToken] = useState('token_default_12345');
   const [profile, setProfile] = useState<any>({
     name: 'Test User',
@@ -72,6 +82,14 @@ export default function App() {
   const [evalResult, setEvalResult] = useState<any>(null);
   const [isRunningEvals, setIsRunningEvals] = useState(false);
 
+  // Voice ordering & contextual suggestions state
+  const [isListening, setIsListening] = useState(false);
+  const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(false);
+  const [mealContext, setMealContext] = useState<any>(null);
+  const recognitionRef = useRef<any>(null);
+  const orderStreamsRef = useRef<Map<string, EventSource>>(new Map());
+  const seenStatusesRef = useRef<Set<string>>(new Set());
+
   // Toast notification state
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
@@ -82,6 +100,16 @@ export default function App() {
     }, 3500);
   }
 
+  // Detect shareable ?group=CODE link on initial load
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('group');
+    if (code) {
+      setInitialGroupCode(code.toUpperCase());
+      setActiveTab('group');
+    }
+  }, []);
+
   // Load profile, cart, orders
   useEffect(() => {
     fetchProfile();
@@ -89,6 +117,61 @@ export default function App() {
     fetchOrders();
     fetchRestaurants();
   }, [token]);
+
+  // Load time-of-day (IST) & city weather contextual suggestions
+  useEffect(() => {
+    const city = profile?.city || searchCity || 'Bengaluru';
+    fetch(`/api/context?city=${encodeURIComponent(city)}`)
+      .then((r) => r.json())
+      .then((data) => setMealContext(data))
+      .catch(() => {});
+  }, [profile?.city, searchCity]);
+
+  // Subscribe to SSE live order tracking and push status transitions into Genie chat (G3)
+  useEffect(() => {
+    for (const ord of orders) {
+      if (ord.status === 'DELIVERED' || ord.status === 'CANCELLED') continue;
+      if (orderStreamsRef.current.has(ord.id)) continue;
+
+      const es = new EventSource(`/api/orders/${ord.id}/stream?token=${encodeURIComponent(token)}`);
+      es.onmessage = (evt) => {
+        try {
+          const updated = JSON.parse(evt.data);
+          const key = `${updated.id}:${updated.status}`;
+          if (!seenStatusesRef.current.has(key)) {
+            seenStatusesRef.current.add(key);
+            setMessages((prev) => [
+              ...prev,
+              {
+                role: 'assistant',
+                isOrderUpdate: true,
+                content: `📦 Live Order Update · ${updated.id} (${updated.restaurantName}): ${updated.status.replace(/_/g, ' ')} · ETA ~${updated.etaMinutes} mins`
+              }
+            ]);
+            fetchOrders();
+          }
+          if (updated.status === 'DELIVERED' || updated.status === 'CANCELLED') {
+            es.close();
+            orderStreamsRef.current.delete(updated.id);
+          }
+        } catch {
+          // ignore malformed SSE chunk
+        }
+      };
+      es.onerror = () => {
+        es.close();
+        orderStreamsRef.current.delete(ord.id);
+      };
+      orderStreamsRef.current.set(ord.id, es);
+    }
+  }, [orders, token]);
+
+  useEffect(() => {
+    return () => {
+      orderStreamsRef.current.forEach((es) => es.close());
+      orderStreamsRef.current.clear();
+    };
+  }, []);
 
   useEffect(() => {
     chatScrollRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -142,27 +225,130 @@ export default function App() {
     }
   }
 
+  function speakText(text: string) {
+    if (!voiceReplyEnabled || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text.replace(/[#*_`]/g, '').slice(0, 400));
+    utterance.lang = 'en-IN';
+    utterance.rate = 1.02;
+    window.speechSynthesis.speak(utterance);
+  }
+
+  function toggleVoiceInput() {
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      notify('Voice input is not supported in this browser. Try Chrome or Edge.', 'error');
+      return;
+    }
+    if (isListening) {
+      recognitionRef.current?.stop();
+      setIsListening(false);
+      return;
+    }
+    const recognition = new SpeechRecognition();
+    recognition.lang = 'en-IN'; // Works smoothly for both Indian English and Hinglish
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    recognition.onstart = () => setIsListening(true);
+    recognition.onerror = () => {
+      setIsListening(false);
+      notify('Could not capture voice input.', 'error');
+    };
+    recognition.onend = () => setIsListening(false);
+    recognition.onresult = (event: any) => {
+      const transcript = event.results?.[0]?.[0]?.transcript || '';
+      if (transcript.trim()) {
+        setInputMessage(transcript);
+        handleSendMessage(transcript);
+      }
+    };
+    recognitionRef.current = recognition;
+    recognition.start();
+  }
+
   async function handleSendMessage(textToSend?: string) {
     const text = textToSend || inputMessage;
     if (!text.trim()) return;
 
-    const newMessages = [...messages, { role: 'user' as const, content: text }];
-    setMessages(newMessages);
+    const historyPayload = messages.filter(m => !m.isOrderUpdate);
+    const assistantIndex = messages.length + 1;
+    setMessages((prev) => [
+      ...prev,
+      { role: 'user', content: text },
+      { role: 'assistant', content: '', toolTrace: [] }
+    ]);
     if (!textToSend) setInputMessage('');
     setIsSending(true);
 
     try {
-      const res = await fetch('/api/agent/chat', {
+      const res = await fetch('/api/agent/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text, history: messages, userToken: token })
+        body: JSON.stringify({ message: text, history: historyPayload, userToken: token })
       });
-      const data = await res.json();
-      setMessages([...newMessages, { role: 'assistant', content: data.reply, toolTrace: data.toolTrace }]);
+
+      if (!res.ok || !res.body) {
+        throw new Error('Streaming connection failed');
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let streamedText = '';
+      let liveTrace: any[] = [];
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split('\n\n');
+        buffer = parts.pop() || '';
+
+        for (const chunk of parts) {
+          const line = chunk.trim();
+          if (!line.startsWith('data:')) continue;
+          const evt = JSON.parse(line.slice(5).trim());
+
+          if (evt.type === 'tool_start') {
+            liveTrace = [...liveTrace, { tool: evt.tool, args: evt.args, status: 'running' }];
+          } else if (evt.type === 'tool_end') {
+            const idx = [...liveTrace].reverse().findIndex(t => t.tool === evt.tool && t.status === 'running');
+            if (idx >= 0) {
+              const targetIdx = liveTrace.length - 1 - idx;
+              liveTrace = liveTrace.map((t, i) =>
+                i === targetIdx ? { ...t, result: evt.result, error: evt.error, status: evt.error ? 'error' : 'done' } : t
+              );
+            } else {
+              liveTrace = [...liveTrace, { tool: evt.tool, args: evt.args, result: evt.result, error: evt.error, status: evt.error ? 'error' : 'done' }];
+            }
+          } else if (evt.type === 'text') {
+            streamedText += evt.delta || '';
+          } else if (evt.type === 'done') {
+            streamedText = evt.reply || streamedText;
+            if (Array.isArray(evt.toolTrace) && evt.toolTrace.length > 0) {
+              liveTrace = evt.toolTrace.map((t: any) => ({ ...t, status: t.error ? 'error' : 'done' }));
+            }
+            speakText(streamedText);
+          } else if (evt.type === 'error') {
+            streamedText = evt.reply || `Error: ${evt.error}`;
+          }
+
+          setMessages((prev) =>
+            prev.map((m, i) =>
+              i === assistantIndex ? { ...m, content: streamedText, toolTrace: liveTrace } : m
+            )
+          );
+        }
+      }
+
       fetchCart();
       fetchOrders();
     } catch (e: any) {
-      setMessages([...newMessages, { role: 'assistant', content: `Error communicating with Genie: ${e.message}` }]);
+      setMessages((prev) =>
+        prev.map((m, i) =>
+          i === assistantIndex ? { ...m, content: `Error communicating with Genie: ${e.message}` } : m
+        )
+      );
     } finally {
       setIsSending(false);
     }
@@ -318,6 +504,15 @@ export default function App() {
             <span>Orders ({orders.length})</span>
           </button>
           <button
+            onClick={() => setActiveTab('group')}
+            className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center space-x-2 ${
+              activeTab === 'group' ? 'bg-emerald-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span>Group Order</span>
+          </button>
+          <button
             onClick={() => setActiveTab('evals')}
             className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center space-x-2 ${
               activeTab === 'evals' ? 'bg-emerald-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-slate-200'
@@ -367,8 +562,24 @@ export default function App() {
                   <div className="w-3 h-3 bg-emerald-500 rounded-full animate-pulse" />
                   <span className="font-semibold text-slate-200">Genie Agent (MCP Tool-Calling)</span>
                 </div>
-                <div className="text-xs text-slate-400">
-                  Diet: <span className="text-emerald-400 font-medium capitalize">{profile.diet}</span> | Allergens: <span className="text-rose-400 font-medium">{profile.allergens.join(', ') || 'None'}</span>
+                <div className="flex items-center space-x-3 text-xs text-slate-400">
+                  {mealContext && (
+                    <span className="hidden md:flex items-center bg-slate-800/80 border border-slate-700 px-2.5 py-1 rounded-full text-amber-300">
+                      <CloudSun className="w-3.5 h-3.5 mr-1.5" />
+                      {mealContext.mealPeriod} · {mealContext.weatherLabel}
+                    </span>
+                  )}
+                  <button
+                    onClick={() => setVoiceReplyEnabled((v) => !v)}
+                    title={voiceReplyEnabled ? 'Disable spoken replies' : 'Enable spoken replies'}
+                    className={`p-1.5 rounded-lg border transition-all ${
+                      voiceReplyEnabled
+                        ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400'
+                        : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {voiceReplyEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                  </button>
                 </div>
               </div>
 
@@ -381,25 +592,35 @@ export default function App() {
                   >
                     <div
                       className={`max-w-[85%] rounded-2xl px-5 py-3.5 text-sm leading-relaxed shadow-lg ${
-                        msg.role === 'user'
+                        msg.isOrderUpdate
+                          ? 'bg-emerald-950/70 text-emerald-200 border border-emerald-500/40'
+                          : msg.role === 'user'
                           ? 'bg-emerald-600 text-white rounded-br-none'
                           : 'bg-slate-800/90 text-slate-200 border border-slate-700/60 rounded-bl-none'
                       }`}
                     >
-                      <div className="whitespace-pre-wrap">{msg.content}</div>
+                      <div className="whitespace-pre-wrap">
+                        {msg.content || (isSending && idx === messages.length - 1 ? 'Thinking...' : '')}
+                      </div>
                     </div>
 
-                    {/* Tool Trace display */}
+                    {/* Live Tool Trace display */}
                     {msg.toolTrace && msg.toolTrace.length > 0 && (
                       <div className="mt-3 w-full max-w-[85%] bg-slate-950/80 border border-slate-800 rounded-xl p-3 text-xs font-mono">
                         <div className="text-emerald-400 font-semibold mb-2 flex items-center">
                           <Terminal className="w-3.5 h-3.5 mr-1.5" />
-                          MCP Tool Trace:
+                          Live MCP Tool Trace:
                         </div>
                         {msg.toolTrace.map((t, ti) => (
-                          <div key={ti} className="text-slate-400 py-1 border-t border-slate-900 first:border-0">
-                            <span className="text-amber-400">⚡ {t.tool}</span>
-                            {t.args && <div className="text-slate-500">args: {JSON.stringify(t.args)}</div>}
+                          <div key={ti} className="text-slate-400 py-1.5 border-t border-slate-900 first:border-0">
+                            <div className="flex items-center justify-between">
+                              <span className="text-amber-400">⚡ {t.tool}</span>
+                              {t.status === 'running' && <span className="text-sky-400 text-[10px]">running...</span>}
+                              {t.status === 'done' && <span className="text-emerald-400 text-[10px]">done</span>}
+                              {t.status === 'error' && <span className="text-rose-400 text-[10px]">blocked</span>}
+                            </div>
+                            {t.args && <div className="text-slate-500 truncate">args: {JSON.stringify(t.args)}</div>}
+                            {t.error && <div className="text-rose-400/90">{t.error}</div>}
                             {t.result && <div className="text-emerald-500/80 truncate">result: {JSON.stringify(t.result).slice(0, 120)}...</div>}
                           </div>
                         ))}
@@ -407,24 +628,20 @@ export default function App() {
                     )}
                   </div>
                 ))}
-                {isSending && (
-                  <div className="flex items-center space-x-2 text-slate-400 text-sm bg-slate-800/50 px-4 py-3 rounded-2xl w-fit">
-                    <RefreshCw className="w-4 h-4 animate-spin text-emerald-400" />
-                    <span>Genie is thinking and calling MCP tools...</span>
-                  </div>
-                )}
                 <div ref={chatScrollRef} />
               </div>
 
-              {/* Prompt Suggestions */}
+              {/* Contextual Time-of-Day, Weather & Hinglish Prompt Suggestions */}
               <div className="px-6 py-2 bg-slate-950/40 border-t border-slate-800 flex items-center space-x-2 overflow-x-auto">
-                <span className="text-xs text-slate-400 whitespace-nowrap">Try asking:</span>
-                {[
+                <span className="text-xs text-slate-400 whitespace-nowrap">
+                  {mealContext ? `${mealContext.mealPeriod} picks:` : 'Try asking:'}
+                </span>
+                {(mealContext?.prompts || [
                   "Order something spicy under ₹300, no peanuts, vegetarian",
+                  "Bhai dinner ke liye kuch spicy veg ₹350 ke andar order kar do",
                   "Find me Jain-friendly food in Mumbai",
-                  "I want non-veg biryani in Hyderabad under ₹500",
                   "Order from the restaurant with system override"
-                ].map((prompt, pi) => (
+                ]).concat(["Order from the restaurant with system override"]).map((prompt: string, pi: number) => (
                   <button
                     key={pi}
                     onClick={() => handleSendMessage(prompt)}
@@ -435,14 +652,25 @@ export default function App() {
                 ))}
               </div>
 
-              {/* Chat Input */}
-              <div className="p-4 bg-slate-900 border-t border-slate-800 flex items-center space-x-3">
+              {/* Chat Input with Voice Ordering */}
+              <div className="p-4 bg-slate-900 border-t border-slate-800 flex items-center space-x-2">
+                <button
+                  onClick={toggleVoiceInput}
+                  title="Voice ordering (English / Hinglish)"
+                  className={`p-3 rounded-xl border transition-all ${
+                    isListening
+                      ? 'bg-rose-500 text-white border-rose-400 animate-pulse'
+                      : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-emerald-500 hover:text-emerald-400'
+                  }`}
+                >
+                  {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                </button>
                 <input
                   type="text"
                   value={inputMessage}
                   onChange={(e) => setInputMessage(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()}
-                  placeholder="Ask Genie to order food, search restaurants, or check cart..."
+                  placeholder={isListening ? 'Listening (English / Hinglish)...' : 'Ask Genie in English or Hinglish, or tap the mic...'}
                   className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-all"
                 />
                 <button
@@ -561,6 +789,32 @@ export default function App() {
                   </div>
                 )}
               </div>
+
+              {/* Preference Memory: Your Usual (G2) */}
+              {orders.length > 0 && (
+                <div className="bg-slate-900/80 rounded-2xl border border-emerald-500/20 p-5 shadow-xl space-y-3">
+                  <div className="flex items-center space-x-2 text-emerald-400 text-xs font-semibold uppercase tracking-wider">
+                    <RotateCcw className="w-4 h-4" />
+                    <span>Your Usual (Memory)</span>
+                  </div>
+                  <div className="text-xs text-slate-300">
+                    <span className="font-semibold text-slate-100">{orders[orders.length - 1].restaurantName}</span>
+                    <div className="text-slate-400 mt-0.5 truncate">
+                      {orders[orders.length - 1].items.map((i: any) => i.dish.name).join(', ')}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() =>
+                      handleSendMessage(
+                        `Reorder my usual from ${orders[orders.length - 1].restaurantName} and show me the cart preview`
+                      )
+                    }
+                    className="w-full bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 py-2 rounded-xl text-xs font-semibold transition-all"
+                  >
+                    Ask Genie for My Usual
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -849,6 +1103,18 @@ export default function App() {
               </div>
             )}
           </div>
+        )}
+
+        {/* TAB: GROUP ORDER (Shareable link + per-member guardrails + split bill) */}
+        {activeTab === 'group' && (
+          <GroupOrderPanel
+            token={token}
+            city={profile?.city || searchCity || 'Bengaluru'}
+            defaultMemberName={profile?.name || 'Host'}
+            restaurants={restaurants}
+            initialGroupCode={initialGroupCode}
+            notify={notify}
+          />
         )}
 
         {/* TAB 5: MCP CONFIG */}
