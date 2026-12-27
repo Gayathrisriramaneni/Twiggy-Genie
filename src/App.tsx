@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import GroupOrderPanel from './components/GroupOrderPanel';
 import AuthModal from './components/AuthModal';
+import ProfileModal from './components/ProfileModal';
 import { useFirebaseAuth } from './contexts/FirebaseContext';
 import {
   ensureUserProfile,
@@ -69,6 +70,7 @@ export default function App() {
     }
   });
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showProfileModal, setShowProfileModal] = useState(false);
   const [isSignedIn, setIsSignedIn] = useState<boolean>(() => {
     try {
       return localStorage.getItem('twiggy_signed_in') === '1';
@@ -128,10 +130,21 @@ export default function App() {
   const seenStatusesRef = useRef<Set<string>>(new Set());
   const firestoreOrderStatusRef = useRef<Map<string, string>>(new Map());
   const firestoreOrdersListRef = useRef<any[]>([]);
+  const firestoreOrdersReadyRef = useRef<string | null>(null);
+  const syncingOrderIdsRef = useRef<Set<string>>(new Set());
   const hydratedUidRef = useRef<string | null>(null);
   const rehydratingTokenRef = useRef<boolean>(false);
   const firebaseUserRef = useRef(firebaseUser);
   firebaseUserRef.current = firebaseUser;
+
+  function getMatchingFirebaseUser(profileEmail?: string) {
+    const activeFbUser = firebaseUserRef.current;
+    if (!activeFbUser) return null;
+    const fbEmail = (activeFbUser.email || '').trim().toLowerCase();
+    const activeEmail = (profileEmail || profile?.email || '').trim().toLowerCase();
+    if (activeEmail && fbEmail && activeEmail !== fbEmail) return null;
+    return activeFbUser;
+  }
 
   const SAVED_PROFILE_KEY = 'twiggy_saved_profile';
   const SAVED_ORDERS_PREFIX = 'twiggy_saved_orders:';
@@ -242,12 +255,15 @@ export default function App() {
     if (!authReady) return;
     if (!firebaseUser) {
       hydratedUidRef.current = null;
+      firestoreOrdersReadyRef.current = null;
+      syncingOrderIdsRef.current.clear();
       firestoreOrderStatusRef.current.clear();
       firestoreOrdersListRef.current = [];
       return;
     }
     if (hydratedUidRef.current === firebaseUser.uid) return;
     hydratedUidRef.current = firebaseUser.uid;
+    firestoreOrdersReadyRef.current = null;
 
     let cancelled = false;
     (async () => {
@@ -264,6 +280,7 @@ export default function App() {
         for (const fo of fsOrders) {
           firestoreOrderStatusRef.current.set(fo.id, fo.status);
         }
+        firestoreOrdersReadyRef.current = firebaseUser.uid;
         setOrders((prev) => mergeOrders(prev, fsOrders));
 
         const fsCart = await loadCartFromFirestore(firebaseUser.uid);
@@ -319,7 +336,7 @@ export default function App() {
                 content: `📦 Live Order Update · ${updated.id} (${updated.restaurantName || 'Restaurant'}): ${String(updated.status).replace(/_/g, ' ')} · ETA ~${updated.etaMinutes ?? 0} mins`
               }
             ]);
-            const activeFbUser = firebaseUserRef.current;
+            const activeFbUser = getMatchingFirebaseUser();
             if (activeFbUser) {
               const prevStatus = firestoreOrderStatusRef.current.get(updated.id);
               if (prevStatus && prevStatus !== updated.status && !isTerminalStatus(prevStatus)) {
@@ -566,8 +583,11 @@ export default function App() {
       saveLocalProfile(newProfile);
       if (newProfile?.city) setSearchCity(newProfile.city);
     }
-    fetchCart(newToken);
-    fetchOrders(newToken);
+    // Avoid duplicate concurrent fetches when setToken already triggers the [token, authReady] effect
+    if (newToken === token) {
+      fetchCart(newToken);
+      fetchOrders(newToken);
+    }
   }
 
   async function handleSignOut() {
@@ -576,6 +596,8 @@ export default function App() {
     setOrders([]);
     setCart({ items: [] });
     hydratedUidRef.current = null;
+    firestoreOrdersReadyRef.current = null;
+    syncingOrderIdsRef.current.clear();
     firestoreOrderStatusRef.current.clear();
     firestoreOrdersListRef.current = [];
     clearLocalProfile();
@@ -615,40 +637,52 @@ export default function App() {
     }
   }
 
-  async function syncOrdersToFirestore(liveOrders: any[]) {
-    const activeFbUser = firebaseUserRef.current;
+  async function syncOrdersToFirestore(liveOrders: any[], profileEmail?: string) {
+    const activeFbUser = getMatchingFirebaseUser(profileEmail);
     if (!activeFbUser) return;
+    if (firestoreOrdersReadyRef.current !== activeFbUser.uid) return;
     for (const ord of liveOrders) {
-      if (!ord?.id) continue;
+      if (!ord?.id || syncingOrderIdsRef.current.has(ord.id)) continue;
       const knownStatus = firestoreOrderStatusRef.current.get(ord.id);
       if (!knownStatus) {
-        firestoreOrderStatusRef.current.set(ord.id, 'PLACED');
+        syncingOrderIdsRef.current.add(ord.id);
         try {
-          await saveOrderToFirestore(activeFbUser.uid, ord);
+          const persistedStatus = await saveOrderToFirestore(activeFbUser.uid, ord);
+          if (!persistedStatus) continue;
+          firestoreOrderStatusRef.current.set(ord.id, persistedStatus);
           firestoreOrdersListRef.current = mergeOrders([ord], firestoreOrdersListRef.current);
-          if (ord.status && ord.status !== 'PLACED') {
-            firestoreOrderStatusRef.current.set(ord.id, ord.status);
+          if (ord.status && ord.status !== persistedStatus && !isTerminalStatus(persistedStatus)) {
             await updateOrderStatusInFirestore(
               activeFbUser.uid,
               ord.id,
-              'PLACED',
+              persistedStatus,
               ord.status,
               ord.etaMinutes ?? 0
             );
+            firestoreOrderStatusRef.current.set(ord.id, ord.status);
           }
         } catch (err) {
-          console.error('Firestore order sync error:', err);
+          console.warn('Firestore order sync skipped:', err);
+        } finally {
+          syncingOrderIdsRef.current.delete(ord.id);
         }
       } else if (knownStatus !== ord.status && !isTerminalStatus(knownStatus)) {
+        syncingOrderIdsRef.current.add(ord.id);
         firestoreOrderStatusRef.current.set(ord.id, ord.status);
         firestoreOrdersListRef.current = mergeOrders([ord], firestoreOrdersListRef.current);
-        updateOrderStatusInFirestore(
-          activeFbUser.uid,
-          ord.id,
-          knownStatus,
-          ord.status,
-          ord.etaMinutes ?? 0
-        ).catch(() => {});
+        try {
+          await updateOrderStatusInFirestore(
+            activeFbUser.uid,
+            ord.id,
+            knownStatus,
+            ord.status,
+            ord.etaMinutes ?? 0
+          );
+        } catch {
+          // ignore race/terminal state rejection on already-settled order
+        } finally {
+          syncingOrderIdsRef.current.delete(ord.id);
+        }
       }
     }
   }
@@ -663,13 +697,13 @@ export default function App() {
       });
       const data = await safeJson(res);
       if (res.ok && Array.isArray(data)) {
-        const activeFbUser = firebaseUserRef.current;
-        const email = activeFbUser?.email || profile?.email || loadSavedProfile()?.email;
+        const email = profile?.email || loadSavedProfile()?.email;
+        const activeFbUser = getMatchingFirebaseUser(email);
         if (activeFbUser) {
-          await syncOrdersToFirestore(data);
+          await syncOrdersToFirestore(data, email);
           const merged = mergeOrders(data, firestoreOrdersListRef.current);
           setOrders(merged);
-          persistLocalOrders(email, merged);
+          persistLocalOrders(activeFbUser.email || email, merged);
         } else {
           const localBackup = targetToken === DEFAULT_TOKEN ? [] : loadSavedOrders(email);
           const merged = mergeOrders(data, localBackup);
@@ -1033,8 +1067,9 @@ export default function App() {
       } else if (Array.isArray(data?.items)) {
         setCart(data);
         setShowCartDrawer(true);
-        if (firebaseUserRef.current) {
-          saveCartToFirestore(firebaseUserRef.current.uid, data).catch(() => {});
+        const activeFbUser = getMatchingFirebaseUser();
+        if (activeFbUser) {
+          saveCartToFirestore(activeFbUser.uid, data).catch(() => {});
         }
       }
     } catch (e: any) {
@@ -1090,15 +1125,16 @@ export default function App() {
         setCart({ items: [] });
         setShowCartDrawer(false);
         if (data?.order?.id) {
-          const email = firebaseUserRef.current?.email || profile?.email || loadSavedProfile()?.email;
+          const activeFbUser = getMatchingFirebaseUser();
+          const email = activeFbUser?.email || profile?.email || loadSavedProfile()?.email;
           if (activeToken !== DEFAULT_TOKEN && email) {
             persistLocalOrders(email, mergeOrders([data.order], orders));
           }
-          if (firebaseUserRef.current) {
+          if (activeFbUser) {
             firestoreOrderStatusRef.current.set(data.order.id, data.order.status || 'PLACED');
             firestoreOrdersListRef.current = mergeOrders([data.order], firestoreOrdersListRef.current);
-            saveOrderToFirestore(firebaseUserRef.current.uid, data.order).catch(() => {});
-            saveCartToFirestore(firebaseUserRef.current.uid, { items: [] }).catch(() => {});
+            saveOrderToFirestore(activeFbUser.uid, data.order).catch(() => {});
+            saveCartToFirestore(activeFbUser.uid, { items: [] }).catch(() => {});
           }
         }
         fetchOrders(activeToken);
@@ -1239,9 +1275,9 @@ export default function App() {
           ) : (
             <div className="flex items-center space-x-1.5">
               <button
-                onClick={() => setShowAuthModal(true)}
+                onClick={() => setShowProfileModal(true)}
                 className="bg-slate-800 hover:bg-slate-700 px-3 py-2 rounded-xl border border-slate-700 flex items-center space-x-1.5 text-xs lg:text-sm font-medium text-slate-200 transition-all whitespace-nowrap"
-                title="Switch account"
+                title="View profile"
               >
                 <User className="w-4 h-4 text-emerald-400 shrink-0" />
                 <span className="hidden sm:inline max-w-[90px] truncate">{profile?.name || firebaseUser?.displayName || 'Account'}</span>
@@ -1766,8 +1802,9 @@ export default function App() {
                                     notify(data.error || 'Could not cancel order', 'error');
                                   }
                                 } else {
-                                  if (firebaseUser) {
-                                    await updateOrderStatusInFirestore(firebaseUser.uid, ord.id, ord.status, 'CANCELLED', 0).catch(() => {});
+                                  const activeFbUser = getMatchingFirebaseUser();
+                                  if (activeFbUser) {
+                                    await updateOrderStatusInFirestore(activeFbUser.uid, ord.id, ord.status, 'CANCELLED', 0).catch(() => {});
                                     firestoreOrderStatusRef.current.set(ord.id, 'CANCELLED');
                                     firestoreOrdersListRef.current = firestoreOrdersListRef.current.map((o) =>
                                       o.id === ord.id ? { ...o, status: 'CANCELLED', etaMinutes: 0 } : o
@@ -2056,6 +2093,16 @@ Response:
           </div>
         </div>
       )}
+      <ProfileModal
+        isOpen={showProfileModal}
+        onClose={() => setShowProfileModal(false)}
+        profile={profile}
+        isGoogleSynced={Boolean(getMatchingFirebaseUser())}
+        isDemoAccount={token === DEFAULT_TOKEN}
+        orderCount={orders.length}
+        onSwitchAccount={() => setShowAuthModal(true)}
+        onSignOut={handleSignOut}
+      />
       <AuthModal
         isOpen={showAuthModal}
         onClose={() => setShowAuthModal(false)}

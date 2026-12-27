@@ -188,12 +188,12 @@ export async function updateUserProfileInFirestore(
   }
 }
 
-export async function saveOrderToFirestore(uid: string, order: any): Promise<void> {
+export async function saveOrderToFirestore(uid: string, order: any): Promise<string | null> {
   const orderId = String(order?.id || '').trim();
-  if (!isValidDocId(uid) || !isValidDocId(orderId)) return;
+  if (!isValidDocId(uid) || !isValidDocId(orderId)) return null;
 
   const rawItems = Array.isArray(order?.items) ? order.items : [];
-  if (rawItems.length === 0) return;
+  if (rawItems.length === 0) return null;
 
   const items = rawItems.slice(0, MAX_ITEMS).map((item: any) => ({
     dishId: clampStr(item?.dish?.id || item?.dishId, 'D0001', 64),
@@ -214,6 +214,16 @@ export async function saveOrderToFirestore(uid: string, order: any): Promise<voi
   const ref = doc(db, 'users', uid, 'orders', orderId);
 
   try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      const existingStatus = existingSnap.data()?.status;
+      return typeof existingStatus === 'string' ? existingStatus : 'PLACED';
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  try {
     await setDoc(ref, {
       orderId,
       userId: uid,
@@ -229,6 +239,7 @@ export async function saveOrderToFirestore(uid: string, order: any): Promise<voi
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    return 'PLACED';
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
