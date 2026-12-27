@@ -1,0 +1,210 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private owner-only Twiggy Genie user account and dietary guardrail profile.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this profile.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the user.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified account email address (PII, owner-only).",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "diet": {
+          "type": "string",
+          "description": "Enforced dietary guardrail preference.",
+          "enum": ["veg", "jain", "eggetarian", "nonveg"]
+        },
+        "allergens": {
+          "type": "array",
+          "description": "Bounded list of blocked allergen names (max 20)."
+        },
+        "city": {
+          "type": "string",
+          "description": "Active delivery city.",
+          "enum": ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"]
+        },
+        "budget": {
+          "type": "number",
+          "description": "Maximum order budget limit in INR (50 to 50000)."
+        },
+        "address": {
+          "type": "string",
+          "description": "Default delivery address (PII, owner-only).",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "email",
+        "diet",
+        "allergens",
+        "city",
+        "budget",
+        "address",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrderRecord": {
+      "title": "OrderRecord",
+      "description": "Persisted food delivery order belonging to a single authenticated user.",
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "description": "Unique order identifier matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who placed the order.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "restaurantId": {
+          "type": "string",
+          "description": "Dataset restaurant ID (e.g., R001).",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "restaurantName": {
+          "type": "string",
+          "description": "Restaurant display name at time of ordering.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded snapshot of ordered items (1 to 50 items)."
+        },
+        "subtotal": {
+          "type": "number",
+          "description": "Order subtotal in INR (0 to 100000)."
+        },
+        "deliveryFee": {
+          "type": "number",
+          "description": "Delivery fee in INR (0 to 1000)."
+        },
+        "total": {
+          "type": "number",
+          "description": "Final order total in INR (0 to 101000)."
+        },
+        "status": {
+          "type": "string",
+          "description": "Current order lifecycle state.",
+          "enum": ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"]
+        },
+        "deliveryAddress": {
+          "type": "string",
+          "description": "Delivery address snapshot for this order (PII, owner-only).",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "etaMinutes": {
+          "type": "number",
+          "description": "Estimated delivery time in minutes (0 to 180)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the order was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the order was last updated."
+        }
+      },
+      "required": [
+        "orderId",
+        "userId",
+        "restaurantId",
+        "restaurantName",
+        "items",
+        "subtotal",
+        "deliveryFee",
+        "total",
+        "status",
+        "deliveryAddress",
+        "etaMinutes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserCart": {
+      "title": "UserCart",
+      "description": "Active cart snapshot for cross-device cart persistence.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this cart.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "restaurantId": {
+          "type": "string",
+          "description": "Restaurant ID for active items, or empty string when cart is empty.",
+          "maxLength": 64
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list of cart items (0 to 50 items)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the cart was last modified."
+        }
+      },
+      "required": ["userId", "restaurantId", "items", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile and dietary guardrail preferences."
+    },
+    "/users/{userId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/OrderRecord" },
+      "description": "Per-user persisted order history and live status snapshots."
+    },
+    "/users/{userId}/cart/{cartId}": {
+      "schema": { "$ref": "#/entities/UserCart" },
+      "description": "Active cart document (doc ID 'active') for cross-device persistence."
+    }
+  }
+}

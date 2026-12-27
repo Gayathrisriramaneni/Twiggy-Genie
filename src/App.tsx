@@ -36,6 +36,16 @@ import {
 } from 'lucide-react';
 import GroupOrderPanel from './components/GroupOrderPanel';
 import AuthModal from './components/AuthModal';
+import { useFirebaseAuth } from './contexts/FirebaseContext';
+import {
+  ensureUserProfile,
+  loadUserOrdersFromFirestore,
+  saveOrderToFirestore,
+  updateOrderStatusInFirestore,
+  saveCartToFirestore,
+  loadCartFromFirestore,
+  isTerminalStatus,
+} from './lib/firestoreSync';
 
 interface Message {
   role: 'user' | 'assistant';
@@ -45,6 +55,7 @@ interface Message {
 }
 
 export default function App() {
+  const { firebaseUser, authReady, signOutFirebase } = useFirebaseAuth();
   const [activeTab, setActiveTab] = useState<'chat' | 'restaurants' | 'orders' | 'group' | 'evals' | 'mcp'>('chat');
   const [initialGroupCode, setInitialGroupCode] = useState<string>('');
   const DEFAULT_TOKEN = 'token_default_12345';
@@ -100,6 +111,10 @@ export default function App() {
   const recognitionRef = useRef<any>(null);
   const orderStreamsRef = useRef<Map<string, EventSource>>(new Map());
   const seenStatusesRef = useRef<Set<string>>(new Set());
+  const firestoreOrderStatusRef = useRef<Map<string, string>>(new Map());
+  const firestoreOrdersListRef = useRef<any[]>([]);
+  const hydratedUidRef = useRef<string | null>(null);
+  const rehydratingTokenRef = useRef<boolean>(false);
 
   // Toast notification state
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
@@ -134,6 +149,54 @@ export default function App() {
     fetchRestaurants();
   }, [token]);
 
+  // Hydrate cloud profile, orders, and cart when Firebase Auth resolves
+  useEffect(() => {
+    if (!authReady) return;
+    if (!firebaseUser) {
+      hydratedUidRef.current = null;
+      firestoreOrderStatusRef.current.clear();
+      firestoreOrdersListRef.current = [];
+      return;
+    }
+    if (hydratedUidRef.current === firebaseUser.uid) return;
+    hydratedUidRef.current = firebaseUser.uid;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const fsProfile = await ensureUserProfile(firebaseUser);
+        if (cancelled) return;
+        setProfile(fsProfile);
+        setSearchCity(fsProfile.city);
+
+        const fsOrders = await loadUserOrdersFromFirestore(firebaseUser.uid);
+        if (cancelled) return;
+        firestoreOrdersListRef.current = fsOrders;
+        firestoreOrderStatusRef.current.clear();
+        for (const fo of fsOrders) {
+          firestoreOrderStatusRef.current.set(fo.id, fo.status);
+        }
+        setOrders((prev) => mergeOrders(prev, fsOrders));
+
+        const fsCart = await loadCartFromFirestore(firebaseUser.uid);
+        if (!cancelled && fsCart && Array.isArray(fsCart.items) && fsCart.items.length > 0) {
+          setCart((prev: any) => (prev?.items?.length > 0 ? prev : fsCart));
+        }
+
+        // Ensure backend MCP session matches Firestore profile after reloads/cold starts
+        if (token === DEFAULT_TOKEN) {
+          await bridgeFirestoreProfileToToken(fsProfile);
+        }
+      } catch (e) {
+        console.error('Firestore hydration error:', e);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, firebaseUser?.uid]);
+
   // Load time-of-day (IST) & city weather contextual suggestions
   useEffect(() => {
     const city = profile?.city || searchCity || 'Bengaluru';
@@ -164,6 +227,19 @@ export default function App() {
                 content: `📦 Live Order Update · ${updated.id} (${updated.restaurantName}): ${updated.status.replace(/_/g, ' ')} · ETA ~${updated.etaMinutes} mins`
               }
             ]);
+            if (firebaseUser) {
+              const prevStatus = firestoreOrderStatusRef.current.get(updated.id);
+              if (prevStatus && prevStatus !== updated.status && !isTerminalStatus(prevStatus)) {
+                firestoreOrderStatusRef.current.set(updated.id, updated.status);
+                updateOrderStatusInFirestore(
+                  firebaseUser.uid,
+                  updated.id,
+                  prevStatus,
+                  updated.status,
+                  updated.etaMinutes ?? 0
+                ).catch(() => {});
+              }
+            }
             fetchOrders();
           }
           if (updated.status === 'DELIVERED' || updated.status === 'CANCELLED') {
@@ -180,7 +256,7 @@ export default function App() {
       };
       orderStreamsRef.current.set(ord.id, es);
     }
-  }, [orders, token]);
+  }, [orders, token, firebaseUser]);
 
   useEffect(() => {
     return () => {
@@ -217,18 +293,66 @@ export default function App() {
     };
   }, [token]);
 
+  function mergeOrders(liveOrders: any[], cloudOrders: any[]): any[] {
+    const byId = new Map<string, any>();
+    for (const ord of cloudOrders) {
+      if (ord?.id) byId.set(ord.id, ord);
+    }
+    for (const ord of liveOrders) {
+      if (ord?.id) byId.set(ord.id, ord);
+    }
+    return Array.from(byId.values()).sort(
+      (a, b) => Number(new Date(b.createdAt).getTime() || 0) - Number(new Date(a.createdAt).getTime() || 0)
+    );
+  }
+
+  async function bridgeFirestoreProfileToToken(fsProfile: any): Promise<string | null> {
+    if (rehydratingTokenRef.current) return null;
+    rehydratingTokenRef.current = true;
+    try {
+      const res = await fetch('/api/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(fsProfile),
+      });
+      const data = await res.json();
+      if (res.ok && data?.token) {
+        setToken(data.token);
+        return data.token;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      rehydratingTokenRef.current = false;
+    }
+  }
+
   async function fetchProfile(targetToken = token) {
     try {
       const res = await fetch(`/api/profile?token=${encodeURIComponent(targetToken)}`);
       if (res.status === 401 && targetToken !== DEFAULT_TOKEN) {
+        // If signed in with Firebase Auth, silently restore backend MCP session from Firestore
+        if (firebaseUser) {
+          const fsProfile = await ensureUserProfile(firebaseUser);
+          setProfile(fsProfile);
+          await bridgeFirestoreProfileToToken(fsProfile);
+          return;
+        }
+        try {
+          localStorage.removeItem('twiggy_token');
+        } catch {
+          // ignore
+        }
         setToken(DEFAULT_TOKEN);
         setOrderPreview(null);
-        notify('Session expired after restart. Switched back to demo account.', 'error');
+        notify('Session expired. Switched back to demo account — please sign in again.', 'error');
         return;
       }
       const data = await res.json();
-      if (!data.error) setProfile(data);
-    } catch (e) {
+      if (res.ok && !data.error) setProfile(data);
+    } catch (e: any) {
+      if (e?.name === 'AbortError' || e?.name === 'TypeError') return;
       console.error(e);
     }
   }
@@ -242,7 +366,7 @@ export default function App() {
   function handleAuthenticated(newToken: string, newProfile: any) {
     resetOrderStreams();
     setOrderPreview(null);
-    setOrders([]);
+    setOrders(firestoreOrdersListRef.current);
     setCart({ items: [] });
     setToken(newToken);
     setProfile(newProfile);
@@ -252,11 +376,21 @@ export default function App() {
     fetchOrders(newToken);
   }
 
-  function handleSignOut() {
+  async function handleSignOut() {
     resetOrderStreams();
     setOrderPreview(null);
     setOrders([]);
     setCart({ items: [] });
+    hydratedUidRef.current = null;
+    firestoreOrderStatusRef.current.clear();
+    firestoreOrdersListRef.current = [];
+    if (firebaseUser) {
+      try {
+        await signOutFirebase();
+      } catch (e) {
+        console.error('Firebase sign-out error:', e);
+      }
+    }
     setToken(DEFAULT_TOKEN);
     try {
       localStorage.removeItem('twiggy_token');
@@ -284,6 +418,43 @@ export default function App() {
     }
   }
 
+  async function syncOrdersToFirestore(liveOrders: any[]) {
+    if (!firebaseUser) return;
+    for (const ord of liveOrders) {
+      if (!ord?.id) continue;
+      const knownStatus = firestoreOrderStatusRef.current.get(ord.id);
+      if (!knownStatus) {
+        firestoreOrderStatusRef.current.set(ord.id, 'PLACED');
+        try {
+          await saveOrderToFirestore(firebaseUser.uid, ord);
+          firestoreOrdersListRef.current = mergeOrders([ord], firestoreOrdersListRef.current);
+          if (ord.status && ord.status !== 'PLACED') {
+            firestoreOrderStatusRef.current.set(ord.id, ord.status);
+            await updateOrderStatusInFirestore(
+              firebaseUser.uid,
+              ord.id,
+              'PLACED',
+              ord.status,
+              ord.etaMinutes ?? 0
+            );
+          }
+        } catch (err) {
+          console.error('Firestore order sync error:', err);
+        }
+      } else if (knownStatus !== ord.status && !isTerminalStatus(knownStatus)) {
+        firestoreOrderStatusRef.current.set(ord.id, ord.status);
+        firestoreOrdersListRef.current = mergeOrders([ord], firestoreOrdersListRef.current);
+        updateOrderStatusInFirestore(
+          firebaseUser.uid,
+          ord.id,
+          knownStatus,
+          ord.status,
+          ord.etaMinutes ?? 0
+        ).catch(() => {});
+      }
+    }
+  }
+
   async function fetchOrders(
     targetToken = token,
     options?: { silent?: boolean; signal?: AbortSignal }
@@ -294,7 +465,12 @@ export default function App() {
       });
       const data = await res.json();
       if (res.ok && Array.isArray(data)) {
-        setOrders(data);
+        if (firebaseUser) {
+          await syncOrdersToFirestore(data);
+          setOrders(mergeOrders(data, firestoreOrdersListRef.current));
+        } else {
+          setOrders(data);
+        }
       }
     } catch (e: any) {
       if (options?.silent || e?.name === 'AbortError' || e?.name === 'TypeError') {
@@ -501,6 +677,9 @@ export default function App() {
       } else {
         setCart(data);
         setShowCartDrawer(true);
+        if (firebaseUser) {
+          saveCartToFirestore(firebaseUser.uid, data).catch(() => {});
+        }
       }
     } catch (e: any) {
       notify(e.message, 'error');
@@ -541,6 +720,12 @@ export default function App() {
         setOrderPreview(null);
         setCart({ items: [] });
         setShowCartDrawer(false);
+        if (firebaseUser && data?.order?.id) {
+          firestoreOrderStatusRef.current.set(data.order.id, data.order.status || 'PLACED');
+          firestoreOrdersListRef.current = [data.order, ...firestoreOrdersListRef.current.filter((o) => o.id !== data.order.id)];
+          saveOrderToFirestore(firebaseUser.uid, data.order).catch(() => {});
+          saveCartToFirestore(firebaseUser.uid, { items: [] }).catch(() => {});
+        }
         fetchOrders();
         setActiveTab('orders');
       }
@@ -667,7 +852,7 @@ export default function App() {
         </nav>
 
         <div className="flex items-center space-x-2 shrink-0">
-          {token === DEFAULT_TOKEN ? (
+          {token === DEFAULT_TOKEN && !firebaseUser ? (
             <button
               onClick={() => setShowAuthModal(true)}
               className="bg-slate-800 hover:bg-slate-700 px-3 py-2 rounded-xl border border-slate-700 flex items-center space-x-1.5 text-xs lg:text-sm font-medium text-slate-200 transition-all whitespace-nowrap"
@@ -684,7 +869,7 @@ export default function App() {
                 title="Switch account"
               >
                 <User className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span className="hidden sm:inline max-w-[90px] truncate">{profile?.name || 'Account'}</span>
+                <span className="hidden sm:inline max-w-[90px] truncate">{profile?.name || firebaseUser?.displayName || 'Account'}</span>
               </button>
               <button
                 onClick={handleSignOut}
@@ -853,7 +1038,7 @@ export default function App() {
                     <User className="w-5 h-5 mr-2 text-emerald-400" />
                     Active User Profile
                   </h3>
-                  {token !== DEFAULT_TOKEN ? (
+                  {token !== DEFAULT_TOKEN || firebaseUser ? (
                     <button
                       onClick={handleSignOut}
                       className="text-xs text-slate-400 hover:text-rose-400 flex items-center space-x-1 transition-colors"
@@ -1184,8 +1369,28 @@ export default function App() {
                                   body: JSON.stringify({ orderId: ord.id, token })
                                 });
                                 const data = await res.json();
-                                if (!res.ok) notify(data.error || 'Could not cancel order', 'error');
-                                else notify(`Order ${ord.id} cancelled`, 'success');
+                                if (!res.ok) {
+                                  if (res.status === 404 && firebaseUser && ord.source === 'firestore') {
+                                    await updateOrderStatusInFirestore(firebaseUser.uid, ord.id, ord.status, 'CANCELLED', 0);
+                                    firestoreOrderStatusRef.current.set(ord.id, 'CANCELLED');
+                                    firestoreOrdersListRef.current = firestoreOrdersListRef.current.map((o) =>
+                                      o.id === ord.id ? { ...o, status: 'CANCELLED', etaMinutes: 0 } : o
+                                    );
+                                    setOrders((prev) => prev.map((o) => (o.id === ord.id ? { ...o, status: 'CANCELLED', etaMinutes: 0 } : o)));
+                                    notify(`Order ${ord.id} cancelled`, 'success');
+                                  } else {
+                                    notify(data.error || 'Could not cancel order', 'error');
+                                  }
+                                } else {
+                                  if (firebaseUser) {
+                                    await updateOrderStatusInFirestore(firebaseUser.uid, ord.id, ord.status, 'CANCELLED', 0).catch(() => {});
+                                    firestoreOrderStatusRef.current.set(ord.id, 'CANCELLED');
+                                    firestoreOrdersListRef.current = firestoreOrdersListRef.current.map((o) =>
+                                      o.id === ord.id ? { ...o, status: 'CANCELLED', etaMinutes: 0 } : o
+                                    );
+                                  }
+                                  notify(`Order ${ord.id} cancelled`, 'success');
+                                }
                                 fetchOrders();
                               } catch (e: any) {
                                 notify(e.message, 'error');

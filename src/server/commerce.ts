@@ -153,13 +153,22 @@ function saveState() {
       carts: Array.from(carts.values()),
       orders: Array.from(orders.values())
     };
-    fs.writeFileSync(STATE_FILE, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
+    const tmpFile = `${STATE_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpFile, STATE_FILE);
   } catch {
     // ignore read-only FS errors in serverless environments
   }
 }
 
 loadState();
+
+// Resume lifecycle simulation for any non-terminal orders reloaded from disk
+for (const o of orders.values()) {
+  if (o.status !== 'DELIVERED' && o.status !== 'CANCELLED') {
+    simulateOrderLifecycle(o.id);
+  }
+}
 
 function publicProfile(profile: UserProfile): Omit<UserProfile, 'passwordHash'> {
   const { passwordHash: _omit, ...safe } = profile;
@@ -490,7 +499,8 @@ export function cancelOrder(orderId: string): Order {
 const lifecycleStages: OrderStatus[] = ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED'];
 
 function simulateOrderLifecycle(orderId: string) {
-  let stepIndex = 0;
+  const initialOrder = orders.get(orderId);
+  let stepIndex = initialOrder ? Math.max(0, lifecycleStages.indexOf(initialOrder.status)) : 0;
   const interval = setInterval(() => {
     const order = orders.get(orderId);
     if (!order || order.status === 'CANCELLED' || order.status === 'DELIVERED') {
