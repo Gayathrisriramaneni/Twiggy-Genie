@@ -2,8 +2,8 @@
  * Group Orders: shareable link ordering with per-member allergen/diet guardrails and bill splitting.
  */
 import crypto from 'crypto';
-import { dishes, restaurants } from './commerce.js';
-import { normalizeAllergen, type Dish } from './dataset.js';
+import { dishes, restaurants } from './commerce.ts';
+import { normalizeAllergen, type Dish } from './dataset.ts';
 
 export interface GroupOrderItem {
   id: string;

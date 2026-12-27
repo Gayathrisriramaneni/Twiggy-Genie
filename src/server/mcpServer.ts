@@ -1,7 +1,7 @@
 /**
  * Twiggy MCP Server implementation supporting Streamable HTTP / JSON-RPC tool calls.
  */
-import { Request, Response } from 'express';
+import type { Request, Response } from 'express';
 import { 
   getUserProfile, 
   createUserProfile, 
@@ -15,7 +15,7 @@ import {
   getOrder, 
   getUserOrders, 
   cancelOrder 
-} from './commerce.js';
+} from './commerce.ts';
 
 export function handleEvalToken(req: Request, res: Response) {
   try {

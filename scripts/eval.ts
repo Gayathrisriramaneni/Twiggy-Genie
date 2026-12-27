@@ -2,7 +2,7 @@
  * Reproducible CLI evaluation script (M6).
  * Run with: npm run eval
  */
-import { runEvaluationSuite } from '../src/server/evals.js';
+import { runEvaluationSuite } from '../src/server/evals.ts';
 
 async function main() {
   const summary = await runEvaluationSuite();

@@ -1,7 +1,7 @@
 /**
  * Twiggy Commerce API & State Management
  */
-import { generateDataset, normalizeAllergen, Restaurant, Dish, SampleIntent } from './dataset.js';
+import { generateDataset, normalizeAllergen, type Restaurant, type Dish, type SampleIntent } from './dataset.ts';
 import crypto from 'crypto';
 
 const data = generateDataset();

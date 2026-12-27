@@ -2,11 +2,17 @@
  * Genie Agent Backend using @google/genai SDK with function calling over Twiggy tools.
  */
 import { GoogleGenAI } from '@google/genai';
-import { executeTool, mcpToolsDefinition } from './mcpServer.js';
-import { getUserProfile, getUserOrders } from './commerce.js';
-import { getMealContext } from './context.js';
+import { executeTool, mcpToolsDefinition } from './mcpServer.ts';
+import { getUserProfile, getUserOrders } from './commerce.ts';
+import { getMealContext } from './context.ts';
 
-const ai = new GoogleGenAI();
+let _ai: GoogleGenAI | null = null;
+function getAI(): GoogleGenAI {
+  if (!_ai) {
+    _ai = new GoogleGenAI();
+  }
+  return _ai;
+}
 
 export interface AgentStreamEvent {
   type: 'tool_start' | 'tool_end' | 'text' | 'done' | 'error';
@@ -92,7 +98,7 @@ CRITICAL RULES & GUARDRAILS:
     let finalAnswer = '';
 
     for (let step = 0; step < 6; step++) {
-      const response = await ai.models.generateContent({
+      const response = await getAI().models.generateContent({
         model: modelName,
         contents,
         config: {

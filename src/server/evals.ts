@@ -1,9 +1,9 @@
 /**
  * Twiggy Evals Script: runs sample intents and reports metrics.
  */
-import { sampleIntents, createUserProfile } from './commerce.js';
-import { normalizeAllergen } from './dataset.js';
-import { executeTool } from './mcpServer.js';
+import { sampleIntents, createUserProfile } from './commerce.ts';
+import { normalizeAllergen } from './dataset.ts';
+import { executeTool } from './mcpServer.ts';
 
 export async function runEvaluationSuite() {
   const results: any[] = [];

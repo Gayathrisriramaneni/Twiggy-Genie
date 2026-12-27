@@ -15,8 +15,8 @@ import {
   previewOrder,
   placeOrder,
   searchRestaurants
-} from '../src/server/commerce.js';
-import { executeTool } from '../src/server/mcpServer.js';
+} from '../src/server/commerce.ts';
+import { executeTool } from '../src/server/mcpServer.ts';
 
 test('allergen guardrail blocks dishes containing user allergen (singular & plural normalized)', () => {
   const { token } = createUserProfile({ diet: 'nonveg', allergens: ['peanuts'], city: 'Bengaluru', budget: 1000 });
