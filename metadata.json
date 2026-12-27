@@ -1,6 +1,6 @@
 {
   "name": "Twiggy Genie",
   "description": "AI-powered food delivery platform and MCP server with rich restaurants dataset, guardrails, and Genie web agent.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

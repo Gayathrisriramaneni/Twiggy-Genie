@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, LogIn, UserPlus, ShieldCheck, AlertTriangle } from 'lucide-react';
 
 interface AuthModalProps {
@@ -26,6 +26,20 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated, notify }: 
   const [city, setCity] = useState('Bengaluru');
   const [budget, setBudget] = useState('500');
   const [address, setAddress] = useState('');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -103,18 +117,18 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated, notify }: 
 
   return (
     <div
-      className="fixed inset-0 z-[70] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-[70] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto overscroll-contain"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden"
+        className="w-full max-w-md max-h-[90vh] flex flex-col bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
+        <div className="shrink-0 px-6 py-3.5 border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center space-x-2">
             <ShieldCheck className="w-5 h-5 text-emerald-400" />
-            <h2 className="text-lg font-bold text-slate-100">
+            <h2 className="text-base font-bold text-slate-100">
               {mode === 'login' ? 'Sign in to Twiggy Genie' : 'Create your Twiggy account'}
             </h2>
           </div>
@@ -128,7 +142,7 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated, notify }: 
         </div>
 
         {/* Mode Tabs */}
-        <div className="px-6 pt-4">
+        <div className="shrink-0 px-6 pt-3.5 pb-1">
           <div className="grid grid-cols-2 bg-slate-950 p-1 rounded-xl border border-slate-800">
             <button
               type="button"
@@ -160,7 +174,7 @@ export default function AuthModal({ isOpen, onClose, onAuthenticated, notify }: 
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto overscroll-contain p-5 space-y-3">
           {error && (
             <div className="bg-rose-950/70 border border-rose-500/40 text-rose-200 text-xs px-3.5 py-2.5 rounded-xl flex items-center space-x-2">
               <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />

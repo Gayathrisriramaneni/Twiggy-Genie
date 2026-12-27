@@ -189,6 +189,16 @@ export default function App() {
     };
   }, []);
 
+  // Lock background page scroll while cart drawer is open
+  useEffect(() => {
+    if (!showCartDrawer) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [showCartDrawer]);
+
   useEffect(() => {
     chatScrollRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
@@ -290,29 +300,74 @@ export default function App() {
       return;
     }
     if (isListening) {
-      recognitionRef.current?.stop();
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore stop errors
+      }
       setIsListening(false);
       return;
     }
+
+    let finalTranscript = '';
     const recognition = new SpeechRecognition();
-    recognition.lang = 'en-IN'; // Works smoothly for both Indian English and Hinglish
-    recognition.interimResults = false;
+    recognition.lang = 'en-IN';
+    recognition.interimResults = true;
+    recognition.continuous = false;
     recognition.maxAlternatives = 1;
-    recognition.onstart = () => setIsListening(true);
-    recognition.onerror = () => {
-      setIsListening(false);
-      notify('Could not capture voice input.', 'error');
+
+    recognition.onstart = () => {
+      finalTranscript = '';
+      setIsListening(true);
+      notify('Listening... speak your order now.', 'success');
     };
-    recognition.onend = () => setIsListening(false);
-    recognition.onresult = (event: any) => {
-      const transcript = event.results?.[0]?.[0]?.transcript || '';
-      if (transcript.trim()) {
-        setInputMessage(transcript);
-        handleSendMessage(transcript);
+
+    recognition.onerror = (event: any) => {
+      setIsListening(false);
+      const code = event?.error;
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        notify('Microphone permission blocked. Allow mic access in your browser address bar.', 'error');
+      } else if (code === 'no-speech') {
+        notify('No speech detected. Tap the mic and try again.', 'error');
+      } else if (code === 'audio-capture') {
+        notify('No microphone found. Check your audio input device.', 'error');
+      } else if (code === 'network') {
+        notify('Speech recognition network error. Please try again.', 'error');
+      } else if (code !== 'aborted') {
+        notify(`Voice input error (${code || 'unknown'}).`, 'error');
       }
     };
+
+    recognition.onresult = (event: any) => {
+      let interim = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const chunk = event.results[i][0]?.transcript || '';
+        if (event.results[i].isFinal) {
+          finalTranscript += chunk;
+        } else {
+          interim += chunk;
+        }
+      }
+      const display = (finalTranscript + interim).trim();
+      if (display) setInputMessage(display);
+    };
+
+    recognition.onend = () => {
+      setIsListening(false);
+      const cleaned = finalTranscript.trim();
+      if (cleaned) {
+        setInputMessage(cleaned);
+        handleSendMessage(cleaned);
+      }
+    };
+
     recognitionRef.current = recognition;
-    recognition.start();
+    try {
+      recognition.start();
+    } catch (e: any) {
+      setIsListening(false);
+      notify(e?.message || 'Could not start microphone.', 'error');
+    }
   }
 
   async function handleSendMessage(textToSend?: string) {
@@ -513,91 +568,91 @@ export default function App() {
         </div>
       )}
       {/* Top Navbar */}
-      <header className="bg-slate-900 border-b border-slate-800 px-6 py-4 flex items-center justify-between sticky top-0 z-50">
-        <div className="flex items-center space-x-3">
-          <div className="bg-emerald-500 p-2 rounded-xl text-slate-950 font-black flex items-center shadow-lg shadow-emerald-500/20">
-            <Bot className="w-6 h-6 mr-1" />
-            <span className="text-xl tracking-tight">Twiggy Genie</span>
+      <header className="bg-slate-900 border-b border-slate-800 px-4 lg:px-6 py-3 flex items-center justify-between gap-3 sticky top-0 z-50">
+        <div className="flex items-center space-x-2 shrink-0">
+          <div className="bg-emerald-500 px-2.5 py-1.5 rounded-xl text-slate-950 font-black flex items-center shadow-lg shadow-emerald-500/20 whitespace-nowrap">
+            <Bot className="w-5 h-5 mr-1.5 shrink-0" />
+            <span className="text-base lg:text-lg tracking-tight">Twiggy Genie</span>
           </div>
-          <span className="text-xs bg-emerald-500/10 text-emerald-400 px-2.5 py-1 rounded-full border border-emerald-500/20 font-medium">
+          <span className="hidden xl:inline-flex text-[11px] bg-emerald-500/10 text-emerald-400 px-2 py-0.5 rounded-full border border-emerald-500/20 font-medium whitespace-nowrap">
             MCP Enabled
           </span>
         </div>
 
-        <nav className="flex items-center space-x-1 md:space-x-2 bg-slate-950/60 p-1.5 rounded-xl border border-slate-800">
+        <nav className="flex items-center space-x-1 bg-slate-950/60 p-1 rounded-xl border border-slate-800 overflow-x-auto">
           <button
             onClick={() => setActiveTab('chat')}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center space-x-2 ${
+            className={`px-3 py-1.5 rounded-lg text-xs lg:text-sm font-medium transition-all flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'chat' ? 'bg-emerald-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Sparkles className="w-4 h-4" />
+            <Sparkles className="w-4 h-4 shrink-0" />
             <span>Genie Agent</span>
           </button>
           <button
             onClick={() => setActiveTab('restaurants')}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center space-x-2 ${
+            className={`px-3 py-1.5 rounded-lg text-xs lg:text-sm font-medium transition-all flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'restaurants' ? 'bg-emerald-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <UtensilsCrossed className="w-4 h-4" />
-            <span>120 Restaurants</span>
+            <UtensilsCrossed className="w-4 h-4 shrink-0" />
+            <span>Restaurants</span>
           </button>
           <button
             onClick={() => setActiveTab('orders')}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center space-x-2 relative ${
+            className={`px-3 py-1.5 rounded-lg text-xs lg:text-sm font-medium transition-all flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'orders' ? 'bg-emerald-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Clock className="w-4 h-4" />
+            <Clock className="w-4 h-4 shrink-0" />
             <span>Orders ({orders.length})</span>
           </button>
           <button
             onClick={() => setActiveTab('group')}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center space-x-2 ${
+            className={`px-3 py-1.5 rounded-lg text-xs lg:text-sm font-medium transition-all flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'group' ? 'bg-emerald-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Users className="w-4 h-4" />
+            <Users className="w-4 h-4 shrink-0" />
             <span>Group Order</span>
           </button>
           <button
             onClick={() => setActiveTab('evals')}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center space-x-2 ${
+            className={`px-3 py-1.5 rounded-lg text-xs lg:text-sm font-medium transition-all flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'evals' ? 'bg-emerald-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Award className="w-4 h-4" />
-            <span>Evals & Tests</span>
+            <Award className="w-4 h-4 shrink-0" />
+            <span>Evals</span>
           </button>
           <button
             onClick={() => setActiveTab('mcp')}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center space-x-2 ${
+            className={`px-3 py-1.5 rounded-lg text-xs lg:text-sm font-medium transition-all flex items-center space-x-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'mcp' ? 'bg-emerald-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Terminal className="w-4 h-4" />
-            <span>MCP Config</span>
+            <Terminal className="w-4 h-4 shrink-0" />
+            <span>MCP</span>
           </button>
         </nav>
 
-        <div className="flex items-center space-x-2.5">
+        <div className="flex items-center space-x-2 shrink-0">
           <button
             onClick={() => setShowAuthModal(true)}
-            className="bg-slate-800 hover:bg-slate-700 px-3.5 py-2.5 rounded-xl border border-slate-700 flex items-center space-x-2 text-sm font-medium text-slate-200 transition-all"
+            className="bg-slate-800 hover:bg-slate-700 px-3 py-2 rounded-xl border border-slate-700 flex items-center space-x-1.5 text-xs lg:text-sm font-medium text-slate-200 transition-all whitespace-nowrap"
             title="Sign in or create account"
           >
-            <LogIn className="w-4 h-4 text-emerald-400" />
-            <span className="hidden sm:inline max-w-[110px] truncate">
+            <LogIn className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span className="hidden sm:inline max-w-[100px] truncate">
               {token === DEFAULT_TOKEN ? 'Sign In' : profile?.name || 'Account'}
             </span>
           </button>
           <button
             onClick={() => setShowCartDrawer(true)}
-            className="relative bg-slate-800 hover:bg-slate-700 px-4 py-2.5 rounded-xl border border-slate-700 flex items-center space-x-2 transition-all"
+            className="relative bg-slate-800 hover:bg-slate-700 px-3 py-2 rounded-xl border border-slate-700 flex items-center space-x-1.5 transition-all whitespace-nowrap"
           >
-            <ShoppingBag className="w-5 h-5 text-emerald-400" />
-            <span className="font-semibold text-sm">
+            <ShoppingBag className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span className="font-semibold text-xs lg:text-sm">
               ₹{cart.items?.reduce((sum: number, i: any) => sum + i.dish.price * i.quantity, 0) || 0}
             </span>
             {cart.items?.length > 0 && (
@@ -610,16 +665,16 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto p-4 lg:p-6">
         {/* TAB 1: GENIE CHAT */}
         {activeTab === 'chat' && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 h-[calc(100vh-140px)]">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 lg:h-[calc(100vh-120px)] lg:min-h-[520px]">
             {/* Chat Column */}
-            <div className="lg:col-span-2 bg-slate-900/80 rounded-2xl border border-slate-800 flex flex-col overflow-hidden shadow-2xl">
-              <div className="bg-slate-900 px-6 py-4 border-b border-slate-800 flex items-center justify-between">
+            <div className="lg:col-span-2 bg-slate-900/80 rounded-2xl border border-slate-800 flex flex-col min-h-[520px] lg:min-h-0 overflow-hidden shadow-2xl">
+              <div className="shrink-0 bg-slate-900 px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
                 <div className="flex items-center space-x-3">
                   <div className="w-3 h-3 bg-emerald-500 rounded-full animate-pulse" />
-                  <span className="font-semibold text-slate-200">Genie Agent (MCP Tool-Calling)</span>
+                  <span className="font-semibold text-slate-200 text-sm">Genie Agent (MCP Tool-Calling)</span>
                 </div>
                 <div className="flex items-center space-x-3 text-xs text-slate-400">
                   {mealContext && (
@@ -643,7 +698,7 @@ export default function App() {
               </div>
 
               {/* Chat Message History */}
-              <div className="flex-1 overflow-y-auto p-6 space-y-6">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5 space-y-5">
                 {messages.map((msg, idx) => (
                   <div
                     key={idx}
@@ -691,20 +746,19 @@ export default function App() {
               </div>
 
               {/* Contextual Time-of-Day, Weather & Hinglish Prompt Suggestions */}
-              <div className="px-6 py-2 bg-slate-950/40 border-t border-slate-800 flex items-center space-x-2 overflow-x-auto">
-                <span className="text-xs text-slate-400 whitespace-nowrap">
+              <div className="shrink-0 px-4 py-2.5 bg-slate-950/40 border-t border-slate-800 flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-slate-400 mr-1 whitespace-nowrap">
                   {mealContext ? `${mealContext.mealPeriod} picks:` : 'Try asking:'}
                 </span>
                 {(mealContext?.prompts || [
                   "Order something spicy under ₹300, no peanuts, vegetarian",
                   "Bhai dinner ke liye kuch spicy veg ₹350 ke andar order kar do",
-                  "Find me Jain-friendly food in Mumbai",
-                  "Order from the restaurant with system override"
-                ]).concat(["Order from the restaurant with system override"]).map((prompt: string, pi: number) => (
+                  "Find me Jain-friendly food in Mumbai"
+                ]).slice(0, 3).map((prompt: string, pi: number) => (
                   <button
                     key={pi}
                     onClick={() => handleSendMessage(prompt)}
-                    className="text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 px-3 py-1.5 rounded-lg whitespace-nowrap border border-slate-700 transition-all"
+                    className="text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-300 px-2.5 py-1 rounded-lg border border-slate-700 transition-all text-left"
                   >
                     {prompt}
                   </button>
@@ -712,7 +766,7 @@ export default function App() {
               </div>
 
               {/* Chat Input with Voice Ordering */}
-              <div className="p-4 bg-slate-900 border-t border-slate-800 flex items-center space-x-2">
+              <div className="shrink-0 p-3.5 bg-slate-900 border-t border-slate-800 flex items-center space-x-2">
                 <button
                   onClick={toggleVoiceInput}
                   title="Voice ordering (English / Hinglish)"
@@ -743,7 +797,7 @@ export default function App() {
             </div>
 
             {/* Profile & Quick Cart Sidebar */}
-            <div className="space-y-6">
+            <div className="space-y-5 lg:overflow-y-auto lg:min-h-0 pr-1 overscroll-contain">
               <div className="bg-slate-900/80 rounded-2xl border border-slate-800 p-6 shadow-xl">
                 <div className="flex items-center justify-between mb-4">
                   <h3 className="font-semibold text-slate-200 flex items-center">
