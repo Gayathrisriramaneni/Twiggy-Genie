@@ -69,6 +69,14 @@ export default function App() {
     }
   });
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [isSignedIn, setIsSignedIn] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('twiggy_signed_in') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const isLoggedIn = isSignedIn || Boolean(firebaseUser) || token !== DEFAULT_TOKEN;
   const [profile, setProfile] = useState<any>({
     name: 'Test User',
     diet: 'veg',
@@ -512,9 +520,11 @@ export default function App() {
         }
         try {
           localStorage.removeItem('twiggy_token');
+          localStorage.removeItem('twiggy_signed_in');
         } catch {
           // ignore
         }
+        setIsSignedIn(false);
         setToken(DEFAULT_TOKEN);
         setOrderPreview(null);
         return;
@@ -544,6 +554,12 @@ export default function App() {
     const localBackup = loadSavedOrders(newProfile?.email);
     setOrders(mergeOrders(firestoreOrdersListRef.current, localBackup));
     setCart({ items: [] });
+    setIsSignedIn(true);
+    try {
+      localStorage.setItem('twiggy_signed_in', '1');
+    } catch {
+      // ignore
+    }
     setToken(newToken);
     if (newProfile) {
       setProfile(newProfile);
@@ -563,6 +579,7 @@ export default function App() {
     firestoreOrderStatusRef.current.clear();
     firestoreOrdersListRef.current = [];
     clearLocalProfile();
+    setIsSignedIn(false);
     if (firebaseUserRef.current) {
       try {
         await signOutFirebase();
@@ -573,6 +590,7 @@ export default function App() {
     setToken(DEFAULT_TOKEN);
     try {
       localStorage.removeItem('twiggy_token');
+      localStorage.removeItem('twiggy_signed_in');
     } catch {
       // ignore
     }
@@ -1209,7 +1227,7 @@ export default function App() {
         </nav>
 
         <div className="flex items-center space-x-2 shrink-0">
-          {token === DEFAULT_TOKEN && !firebaseUser ? (
+          {!isLoggedIn ? (
             <button
               onClick={() => setShowAuthModal(true)}
               className="bg-slate-800 hover:bg-slate-700 px-3 py-2 rounded-xl border border-slate-700 flex items-center space-x-1.5 text-xs lg:text-sm font-medium text-slate-200 transition-all whitespace-nowrap"
@@ -1404,7 +1422,7 @@ export default function App() {
                     <User className="w-5 h-5 mr-2 text-emerald-400" />
                     Active User Profile
                   </h3>
-                  {token !== DEFAULT_TOKEN || firebaseUser ? (
+                  {isLoggedIn ? (
                     <button
                       onClick={handleSignOut}
                       className="text-xs text-slate-400 hover:text-rose-400 flex items-center space-x-1 transition-colors"
