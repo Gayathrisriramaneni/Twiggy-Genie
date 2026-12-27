@@ -3,6 +3,8 @@
  */
 import { generateDataset, normalizeAllergen, type Restaurant, type Dish, type SampleIntent } from './dataset.ts';
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 
 const data = generateDataset();
 export const restaurants: Restaurant[] = data.restaurants;
@@ -108,6 +110,57 @@ users.set(defaultToken, {
 const usersByEmail = new Map<string, string>();
 usersByEmail.set("user@twiggy.genie", defaultToken);
 
+// Persist state to disk so logins, carts, and orders survive dev/server restarts
+const STATE_FILE = process.env.VERCEL
+  ? '/tmp/twiggy-state.json'
+  : path.resolve(process.cwd(), '.twiggy-state.json');
+
+const SKIP_PERSIST = Boolean(process.env.NODE_TEST_CONTEXT) || process.argv.some(a => a.includes('eval.ts') || a.includes('.test.'));
+
+function loadState() {
+  if (SKIP_PERSIST) return;
+  try {
+    if (!fs.existsSync(STATE_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    if (Array.isArray(raw.users)) {
+      for (const u of raw.users) {
+        if (u && u.token && u.token !== defaultToken) {
+          users.set(u.token, u);
+          if (u.email) usersByEmail.set(String(u.email).toLowerCase(), u.token);
+        }
+      }
+    }
+    if (Array.isArray(raw.carts)) {
+      for (const c of raw.carts) {
+        if (c && c.userToken) carts.set(c.userToken, c);
+      }
+    }
+    if (Array.isArray(raw.orders)) {
+      for (const o of raw.orders) {
+        if (o && o.id) orders.set(o.id, o);
+      }
+    }
+  } catch {
+    // ignore corrupt/unreadable state file on boot
+  }
+}
+
+function saveState() {
+  if (SKIP_PERSIST) return;
+  try {
+    const payload = {
+      users: Array.from(users.values()).filter(u => u.token !== defaultToken),
+      carts: Array.from(carts.values()),
+      orders: Array.from(orders.values())
+    };
+    fs.writeFileSync(STATE_FILE, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // ignore read-only FS errors in serverless environments
+  }
+}
+
+loadState();
+
 function publicProfile(profile: UserProfile): Omit<UserProfile, 'passwordHash'> {
   const { passwordHash: _omit, ...safe } = profile;
   return safe;
@@ -131,6 +184,7 @@ export function createUserProfile(profile: Partial<UserProfile> & { password?: s
   if (profile.email) {
     usersByEmail.set(email, token);
   }
+  saveState();
   return { token, profile: publicProfile(newUser) };
 }
 
@@ -277,12 +331,14 @@ export function addToCart(userToken: string, dishId: string, quantity = 1): Cart
   }
 
   carts.set(userToken, cart);
+  saveState();
   return cart;
 }
 
 export function clearCart(userToken: string): Cart {
   const cart: Cart = { userToken, items: [] };
   carts.set(userToken, cart);
+  saveState();
   return cart;
 }
 
@@ -402,7 +458,7 @@ export function placeOrder(userToken: string, confirmationId: string, deliveryAd
   };
 
   orders.set(orderId, newOrder);
-  clearCart(userToken); // clear cart on successful order placement
+  clearCart(userToken); // clear cart on successful order placement & persist state
 
   // Schedule background simulation progression
   simulateOrderLifecycle(orderId);
@@ -426,6 +482,7 @@ export function cancelOrder(orderId: string): Order {
   }
   order.status = 'CANCELLED';
   orders.set(orderId, order);
+  saveState();
   return order;
 }
 
@@ -444,6 +501,7 @@ function simulateOrderLifecycle(orderId: string) {
     if (stepIndex < lifecycleStages.length) {
       order.status = lifecycleStages[stepIndex];
       orders.set(orderId, order);
+      saveState();
     } else {
       clearInterval(interval);
     }
