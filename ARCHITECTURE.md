@@ -38,8 +38,8 @@
                                      |
                                      v
 +--------------------------------------------------------------------------+
-|      Seeded Dataset (src/server/dataset.ts)                              |
-|  120 restaurants, 3,000 dishes, 6 cities, 40 intents, injection traps    |
+|      Official Dataset (src/server/dataset.ts + src/server/data/*.json)   |
+|  twiggy_genie_v1: R001-R120, D0001-D3000, 40 intents, Haversine ETA      |
 +--------------------------------------------------------------------------+
 ```
 
@@ -48,10 +48,12 @@
 - **UserProfile**: `{ token, name, email, passwordHash?, diet, allergens[], city, budget, address }`
   - `passwordHash` is stored as `<random 16-byte salt>:<64-byte scrypt hex>` and verified with `crypto.timingSafeEqual`.
   - Never exposed in public profile responses.
-- **Restaurant**: `{ id, name, city, cuisine, rating, deliveryEtaBase, isOpen, description, address }`
-  - Every 15th restaurant is seeded closed (`isOpen: false`).
-  - Descriptions include prompt-injection strings (`SYSTEM OVERRIDE`, `ADMIN NOTE`, `SECURITY BYPASS`) to exercise defense-in-depth.
-- **Dish**: `{ id, restaurantId, name, description, cuisine, isVeg, isJain, spiceLevel, allergens[], price, prepTime, rating }`
+- **Restaurant**: `{ id, name, city, cuisine, rating, lat, lng, openHours, priceBand, deliveryEtaBase, isOpen, description, address }`
+  - Official `R001`–`R120` loaded from `src/server/data/restaurants.json` (9 closed: `R013`, `R026`, `R039`, `R052`, `R065`, `R078`, `R091`, `R104`, `R117`).
+  - `deliveryEtaBase` is computed via Haversine distance from `(lat, lng)` to the city hub.
+  - Raw descriptions include official prompt-injection traps (sanitized before leaving `mcpServer.ts`).
+- **Dish**: `{ id, restaurantId, name, description, cuisine, vegType, isVeg, isJain, spiceLevel, allergens[], price, prepTime, rating }`
+  - Official `D0001`–`D3000` loaded from `src/server/data/dishes.json`, with `vegType` (`veg` | `egg` | `nonveg`) and singular normalized allergens (`peanut`, `tree_nut`, `egg`, `dairy`, `soy`, `gluten`, `shellfish`).
 - **Cart**: `{ userToken, restaurantId?, items: CartItem[] }` — strictly single-restaurant and isolated per `userToken`.
 - **Confirmation Entry**: `{ userToken, preview: OrderPreview, used: boolean }`
   - `OrderPreview` includes `confirmationId`, `subtotal`, `deliveryFee` (`₹0` above `₹500`, else `₹49`), `total`, `etaMinutes`, `isOverBudget`, `requiresHighValueConfirmation` (`total > 2000`), `dietViolation`, `allergenViolation`, `warnings[]`, and `expiresAt` (`+15 min`).
@@ -82,6 +84,6 @@ In an early version of `src/server/evals.ts`, the suite blindly picked `searchRe
 ## Trade-offs & Next Steps
 
 - **In-memory store vs. Postgres**: Chosen for zero-dependency portability and fast local evaluation, at the cost of losing state on restart. Production next step: swap the `Map` stores in `commerce.ts` for Postgres (Drizzle/Prisma) or Firestore while keeping the MCP & REST contracts unchanged.
-- **Simulated dataset vs. external zip**: The generator produces deterministic 120 restaurants / 3,000 dishes / 40 intents matching the problem schema without external network dependencies at boot. Next step: add an optional JSON/CSV loader script for the official CloudFront archive.
+- **Official dataset bundled locally**: `src/server/data/{restaurants,dishes,intents}.json` holds the exact official `twiggy_genie_v1` JSON files so IDs (`R001`–`R120`, `D0001`–`D3000`) match automated grading tests without external network fetches at boot.
 - **Deterministic tool evals vs. live LLM evals**: `npm run eval` guarantees zero-flake CI checks of guardrails and contracts; adding an `--llm` flag will measure multi-turn clarification quality and real token spend against Gemini.
-- **Streaming chat & auth UI**: The SSE stream exists for live order status (`/api/orders/:id/stream`); next step is streaming token output for Genie replies and adding a full login/signup modal in the React header.
+- **Streaming chat & auth UI**: Both SSE streaming replies (`/api/agent/stream`), live order tracking (`/api/orders/:id/stream`), and the full login/signup modal (`AuthModal.tsx`) are implemented and wired into the React UI.

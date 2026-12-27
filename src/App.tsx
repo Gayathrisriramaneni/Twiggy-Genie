@@ -30,9 +30,12 @@ import {
   VolumeX,
   Users,
   CloudSun,
-  RotateCcw
+  RotateCcw,
+  LogIn,
+  LogOut
 } from 'lucide-react';
 import GroupOrderPanel from './components/GroupOrderPanel';
+import AuthModal from './components/AuthModal';
 
 interface Message {
   role: 'user' | 'assistant';
@@ -44,11 +47,19 @@ interface Message {
 export default function App() {
   const [activeTab, setActiveTab] = useState<'chat' | 'restaurants' | 'orders' | 'group' | 'evals' | 'mcp'>('chat');
   const [initialGroupCode, setInitialGroupCode] = useState<string>('');
-  const [token, setToken] = useState('token_default_12345');
+  const DEFAULT_TOKEN = 'token_default_12345';
+  const [token, setToken] = useState<string>(() => {
+    try {
+      return localStorage.getItem('twiggy_token') || DEFAULT_TOKEN;
+    } catch {
+      return DEFAULT_TOKEN;
+    }
+  });
+  const [showAuthModal, setShowAuthModal] = useState(false);
   const [profile, setProfile] = useState<any>({
     name: 'Test User',
     diet: 'veg',
-    allergens: ['peanuts'],
+    allergens: ['peanut'],
     city: 'Bengaluru',
     budget: 500,
     address: '123 MG Road, Bengaluru'
@@ -110,8 +121,13 @@ export default function App() {
     }
   }, []);
 
-  // Load profile, cart, orders
+  // Load profile, cart, orders and persist token
   useEffect(() => {
+    try {
+      localStorage.setItem('twiggy_token', token);
+    } catch {
+      // ignore storage quota errors
+    }
     fetchProfile();
     fetchCart();
     fetchOrders();
@@ -187,12 +203,40 @@ export default function App() {
 
   async function fetchProfile() {
     try {
-      const res = await fetch(`/api/profile?token=${token}`);
+      const res = await fetch(`/api/profile?token=${encodeURIComponent(token)}`);
+      if (res.status === 401 && token !== DEFAULT_TOKEN) {
+        setToken(DEFAULT_TOKEN);
+        setOrderPreview(null);
+        notify('Session expired after restart. Switched back to demo account.', 'error');
+        return;
+      }
       const data = await res.json();
       if (!data.error) setProfile(data);
     } catch (e) {
       console.error(e);
     }
+  }
+
+  function handleAuthenticated(newToken: string, newProfile: any) {
+    setOrderPreview(null);
+    setOrders([]);
+    setCart({ items: [] });
+    setToken(newToken);
+    setProfile(newProfile);
+    if (newProfile?.city) setSearchCity(newProfile.city);
+  }
+
+  function handleSignOut() {
+    setOrderPreview(null);
+    setOrders([]);
+    setCart({ items: [] });
+    setToken(DEFAULT_TOKEN);
+    try {
+      localStorage.removeItem('twiggy_token');
+    } catch {
+      // ignore
+    }
+    notify('Signed out. Switched back to demo user.', 'success');
   }
 
   async function fetchCart() {
@@ -532,7 +576,17 @@ export default function App() {
           </button>
         </nav>
 
-        <div className="flex items-center space-x-4">
+        <div className="flex items-center space-x-2.5">
+          <button
+            onClick={() => setShowAuthModal(true)}
+            className="bg-slate-800 hover:bg-slate-700 px-3.5 py-2.5 rounded-xl border border-slate-700 flex items-center space-x-2 text-sm font-medium text-slate-200 transition-all"
+            title="Sign in or create account"
+          >
+            <LogIn className="w-4 h-4 text-emerald-400" />
+            <span className="hidden sm:inline max-w-[110px] truncate">
+              {token === DEFAULT_TOKEN ? 'Sign In' : profile?.name || 'Account'}
+            </span>
+          </button>
           <button
             onClick={() => setShowCartDrawer(true)}
             className="relative bg-slate-800 hover:bg-slate-700 px-4 py-2.5 rounded-xl border border-slate-700 flex items-center space-x-2 transition-all"
@@ -686,10 +740,28 @@ export default function App() {
             {/* Profile & Quick Cart Sidebar */}
             <div className="space-y-6">
               <div className="bg-slate-900/80 rounded-2xl border border-slate-800 p-6 shadow-xl">
-                <h3 className="font-semibold text-slate-200 mb-4 flex items-center">
-                  <User className="w-5 h-5 mr-2 text-emerald-400" />
-                  Active User Profile
-                </h3>
+                <div className="flex items-center justify-between mb-4">
+                  <h3 className="font-semibold text-slate-200 flex items-center">
+                    <User className="w-5 h-5 mr-2 text-emerald-400" />
+                    Active User Profile
+                  </h3>
+                  {token !== DEFAULT_TOKEN ? (
+                    <button
+                      onClick={handleSignOut}
+                      className="text-xs text-slate-400 hover:text-rose-400 flex items-center space-x-1 transition-colors"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>Sign Out</span>
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => setShowAuthModal(true)}
+                      className="text-xs text-emerald-400 hover:underline font-medium"
+                    >
+                      Sign In / Up
+                    </button>
+                  )}
+                </div>
                 <div className="space-y-3 text-sm">
                   <div className="flex justify-between py-1.5 border-b border-slate-800">
                     <span className="text-slate-400">Dietary Preference</span>
@@ -883,8 +955,14 @@ export default function App() {
                     <div key={dish.id} className="bg-slate-900/80 p-5 rounded-2xl border border-slate-800 flex flex-col justify-between">
                       <div>
                         <div className="flex justify-between items-start mb-2">
-                          <span className={`text-xs px-2 py-0.5 rounded font-medium ${dish.isVeg ? 'bg-emerald-500/10 text-emerald-400' : 'bg-rose-500/10 text-rose-400'}`}>
-                            {dish.isVeg ? 'VEG' : 'NON-VEG'} {dish.isJain ? '• Jain' : ''}
+                          <span className={`text-xs px-2 py-0.5 rounded font-medium ${
+                            dish.vegType === 'egg'
+                              ? 'bg-amber-500/10 text-amber-400'
+                              : dish.isVeg
+                              ? 'bg-emerald-500/10 text-emerald-400'
+                              : 'bg-rose-500/10 text-rose-400'
+                          }`}>
+                            {dish.vegType === 'egg' ? 'EGG' : dish.isVeg ? 'VEG' : 'NON-VEG'} {dish.isJain ? '• Jain' : ''}
                           </span>
                           <span className="text-emerald-400 font-bold text-lg">₹{dish.price}</span>
                         </div>
@@ -1281,6 +1359,12 @@ Response:
           </div>
         </div>
       )}
+      <AuthModal
+        isOpen={showAuthModal}
+        onClose={() => setShowAuthModal(false)}
+        onAuthenticated={handleAuthenticated}
+        notify={notify}
+      />
     </div>
   );
 }

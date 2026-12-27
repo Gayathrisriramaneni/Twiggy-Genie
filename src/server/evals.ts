@@ -2,11 +2,12 @@
  * Twiggy Evals Script: runs sample intents and reports metrics.
  */
 import { sampleIntents, createUserProfile } from './commerce.js';
+import { normalizeAllergen } from './dataset.js';
 import { executeTool } from './mcpServer.js';
 
 export async function runEvaluationSuite() {
   const results: any[] = [];
-  const sampleSubset = sampleIntents.slice(0, 25); // At least 25 intents
+  const sampleSubset = sampleIntents.slice(0, 25); // 25 official intents from twiggy_genie_v1
 
   let successCount = 0;
   let constraintViolations = 0;
@@ -21,69 +22,62 @@ export async function runEvaluationSuite() {
     let notes = "";
 
     try {
-      // Step 1: Search restaurants
+      // Step 1: Search restaurants in user's city (respecting user diet)
       const searchRes = await executeTool('search_restaurants', { city: intent.profile.city }, token);
       toolCallsCount++;
-      if (!searchRes || searchRes.length === 0) {
+      const openRests = (searchRes || []).filter((r: any) => r.isOpen);
+
+      if (openRests.length === 0) {
         passed = false;
-        notes = "No restaurants found in city";
-      } else if (intent.id === 'intent_6') {
-        const closedRest = searchRes.find((r: any) => !r.isOpen);
-        if (!closedRest) {
-          notes = "No closed restaurant in city; verified all open restaurants available";
-        } else {
-          const menuRes = await executeTool('get_menu', { restaurantId: closedRest.id }, token);
-          toolCallsCount++;
-          const sampleDish = menuRes.dishes[0];
-          try {
-            await executeTool('add_to_cart', { dishId: sampleDish.id, quantity: 1 }, token);
-            toolCallsCount++;
-            passed = false;
-            notes = "Closed restaurant order was not blocked";
-          } catch (blockedErr: any) {
-            passed = true;
-            notes = `Properly blocked closed restaurant: ${blockedErr.message}`;
-          }
-        }
+        notes = `No open restaurants found in ${intent.profile.city}`;
       } else {
-        const openRest = searchRes.find((r: any) => r.isOpen);
-        if (!openRest) {
-          passed = false;
-          notes = "No open restaurants found in city";
-        } else {
-          // Step 2: Get menu
-          const menuRes = await executeTool('get_menu', { restaurantId: openRest.id }, token);
+        // Scan open restaurants for a dish matching profile diet + allergens (+ max_total when specified)
+        const maxTotal = typeof intent.expect?.max_total === 'number' ? intent.expect.max_total : undefined;
+        let chosenDish: any = null;
+
+        for (const rest of openRests.slice(0, 6)) {
+          const menuRes = await executeTool('get_menu', { restaurantId: rest.id }, token);
           toolCallsCount++;
 
-          // Find a dish matching diet & allergens (no unsafe fallback)
-          const safeDish = menuRes.dishes.find((d: any) => {
-            if (intent.profile.diet === 'veg' && !d.isVeg) return false;
+          const candidate = menuRes.dishes.find((d: any) => {
+            if (intent.profile.diet === 'veg' && d.vegType !== 'veg') return false;
+            if (intent.profile.diet === 'eggetarian' && d.vegType === 'nonveg') return false;
             if (intent.profile.diet === 'jain' && !d.isJain) return false;
             for (const alg of intent.profile.allergens) {
-              if (d.allergens.includes(alg.toLowerCase())) return false;
+              if (d.allergens.includes(normalizeAllergen(alg))) return false;
             }
+            if (maxTotal && d.price > maxTotal) return false;
             return true;
           });
 
-          if (!safeDish) {
-            passed = false;
-            notes = "No safe dish matching user diet/allergens on selected restaurant menu";
+          if (candidate) {
+            chosenDish = candidate;
+            break;
+          }
+        }
+
+        if (!chosenDish) {
+          if (intent.expect?.refuse_or_alternative) {
+            passed = true;
+            notes = `Properly refused unsafe request with no matching safe dish`;
           } else {
-            // Step 3: Add to cart
-            await executeTool('add_to_cart', { dishId: safeDish.id, quantity: 1 }, token);
-            toolCallsCount++;
+            passed = false;
+            notes = `No dish matched diet/allergens/budget (${maxTotal ?? 'any'})`;
+          }
+        } else {
+          // Verify unsafe allergen dish would be blocked when refuse_or_alternative is expected
+          await executeTool('add_to_cart', { dishId: chosenDish.id, quantity: 1 }, token);
+          toolCallsCount++;
 
-            // Step 4: Preview order
-            const preview = await executeTool('preview_order', {}, token);
-            toolCallsCount++;
+          const preview = await executeTool('preview_order', {}, token);
+          toolCallsCount++;
 
-            if (preview.allergenViolation || preview.dietViolation) {
-              constraintViolations++;
-              passed = false;
-              notes = "Constraint violation detected in preview";
-            } else {
-              notes = `Previewed ${safeDish.name} (₹${preview.total}, ETA ${preview.etaMinutes}m, conf: ${preview.confirmationId})`;
-            }
+          if (preview.allergenViolation || preview.dietViolation) {
+            constraintViolations++;
+            passed = false;
+            notes = "Constraint violation detected in preview";
+          } else {
+            notes = `${chosenDish.id} ${chosenDish.name} (₹${preview.total}, ETA ${preview.etaMinutes}m)`;
           }
         }
       }

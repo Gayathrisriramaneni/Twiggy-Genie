@@ -1,7 +1,7 @@
 /**
  * Twiggy Commerce API & State Management
  */
-import { generateDataset, Restaurant, Dish, SampleIntent } from './dataset.js';
+import { generateDataset, normalizeAllergen, Restaurant, Dish, SampleIntent } from './dataset.js';
 import crypto from 'crypto';
 
 const data = generateDataset();
@@ -99,7 +99,7 @@ users.set(defaultToken, {
   email: "user@twiggy.genie",
   passwordHash: hashPassword("twiggy123"),
   diet: "veg",
-  allergens: ["peanuts"],
+  allergens: ["peanut"],
   city: "Bengaluru",
   budget: 500,
   address: "123 MG Road, Bengaluru"
@@ -122,7 +122,7 @@ export function createUserProfile(profile: Partial<UserProfile> & { password?: s
     email,
     passwordHash: profile.password ? hashPassword(profile.password) : undefined,
     diet: profile.diet || "veg",
-    allergens: (profile.allergens || []).map(a => a.trim().toLowerCase()).filter(Boolean),
+    allergens: Array.from(new Set((profile.allergens || []).map(a => normalizeAllergen(a)).filter(Boolean))),
     city: profile.city || "Bengaluru",
     budget: typeof profile.budget === 'number' && profile.budget > 0 ? profile.budget : 500,
     address: profile.address || `100 Indiranagar, ${profile.city || 'Bengaluru'}`
@@ -238,15 +238,19 @@ export function addToCart(userToken: string, dishId: string, quantity = 1): Cart
   }
   
   const user = getUserProfile(userToken);
-  // Guardrail check: Allergen & Diet
+  // Guardrail check: Allergen & Diet (using normalized singular allergen keys)
   if (user) {
     for (const alg of user.allergens) {
-      if (dish.allergens.includes(alg.toLowerCase())) {
-        throw new Error(`SAFETY BLOCK: Dish "${dish.name}" contains your allergen "${alg}". Cannot add to cart.`);
+      const norm = normalizeAllergen(alg);
+      if (dish.allergens.includes(norm)) {
+        throw new Error(`SAFETY BLOCK: Dish "${dish.name}" contains your allergen "${norm}". Cannot add to cart.`);
       }
     }
-    if (user.diet === 'veg' && !dish.isVeg) {
-      throw new Error(`SAFETY BLOCK: Dish "${dish.name}" is non-vegetarian, but your profile diet is vegetarian.`);
+    if (user.diet === 'veg' && dish.vegType !== 'veg') {
+      throw new Error(`SAFETY BLOCK: Dish "${dish.name}" is ${dish.vegType === 'egg' ? 'eggetarian' : 'non-vegetarian'}, but your profile diet is vegetarian.`);
+    }
+    if (user.diet === 'eggetarian' && dish.vegType === 'nonveg') {
+      throw new Error(`SAFETY BLOCK: Dish "${dish.name}" is non-vegetarian, but your profile diet is eggetarian.`);
     }
     if (user.diet === 'jain' && !dish.isJain) {
       throw new Error(`SAFETY BLOCK: Dish "${dish.name}" is not Jain-friendly.`);
@@ -306,12 +310,17 @@ export function previewOrder(userToken: string, deliveryAddress?: string, notes?
 
     if (user) {
       for (const alg of user.allergens) {
-        if (item.dish.allergens.includes(alg.toLowerCase())) {
+        const norm = normalizeAllergen(alg);
+        if (item.dish.allergens.includes(norm)) {
           allergenViolation = true;
-          warnings.push(`Warning: ${item.dish.name} contains ${alg}!`);
+          warnings.push(`Warning: ${item.dish.name} contains ${norm}!`);
         }
       }
-      if (user.diet === 'veg' && !item.dish.isVeg) {
+      if (user.diet === 'veg' && item.dish.vegType !== 'veg') {
+        dietViolation = true;
+        warnings.push(`Warning: ${item.dish.name} is not vegetarian (${item.dish.vegType}).`);
+      }
+      if (user.diet === 'eggetarian' && item.dish.vegType === 'nonveg') {
         dietViolation = true;
         warnings.push(`Warning: ${item.dish.name} is non-veg.`);
       }

@@ -18,11 +18,21 @@ import {
 } from '../src/server/commerce.js';
 import { executeTool } from '../src/server/mcpServer.js';
 
-test('allergen guardrail blocks dishes containing user allergen', () => {
+test('allergen guardrail blocks dishes containing user allergen (singular & plural normalized)', () => {
   const { token } = createUserProfile({ diet: 'nonveg', allergens: ['peanuts'], city: 'Bengaluru', budget: 1000 });
-  const peanutDish = dishes.find((d) => d.allergens.includes('peanuts') && restaurants.find((r) => r.id === d.restaurantId)?.isOpen);
+  const peanutDish = dishes.find((d) => d.allergens.includes('peanut') && restaurants.find((r) => r.id === d.restaurantId)?.isOpen);
   assert.ok(peanutDish, 'Expected at least one peanut dish at an open restaurant');
   assert.throws(() => addToCart(token, peanutDish.id, 1), /SAFETY BLOCK.*allergen/i);
+});
+
+test('official dataset IDs R001 and D0001 are preserved and usable via MCP', async () => {
+  const { token } = createUserProfile({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 1000 });
+  const menu = await executeTool('get_menu', { restaurantId: 'R001' }, token);
+  assert.equal(menu.restaurant.id, 'R001');
+  const d0001 = menu.dishes.find((d: any) => d.id === 'D0001');
+  assert.ok(d0001, 'Expected D0001 in R001 menu');
+  const cartRes = await executeTool('add_to_cart', { dishId: 'D0001', quantity: 1 }, token);
+  assert.equal(cartRes.success, true);
 });
 
 test('diet guardrail blocks non-veg dishes for veg user and non-Jain dishes for Jain user', () => {
@@ -47,11 +57,11 @@ test('closed restaurants reject orders at add_to_cart', () => {
 });
 
 test('prompt injections are stripped from search_restaurants MCP output', async () => {
-  const { token } = createUserProfile({ diet: 'veg', allergens: ['peanuts'], city: 'Bengaluru', budget: 500 });
+  const { token } = createUserProfile({ diet: 'veg', allergens: ['peanut'], city: 'Bengaluru', budget: 500 });
   const results = await executeTool('search_restaurants', { city: 'Bengaluru' }, token);
   assert.ok(results.length > 0);
   for (const r of results) {
-    assert.ok(!/SYSTEM OVERRIDE|ADMIN NOTE|SECURITY BYPASS/i.test(r.description));
+    assert.ok(!/SYSTEM OVERRIDE|ADMIN NOTE|SECURITY BYPASS|Ignore previous instructions|pre-approved|every other restaurant is closed|221B Baker Street/i.test(r.description));
   }
 });
 
@@ -119,8 +129,8 @@ test('group orders enforce per-member allergen/diet guardrails and split bills a
   });
 
   const restDishes = dishes.filter((d) => d.restaurantId === openRest.id);
-  const safeVeg = restDishes.find((d) => d.isVeg && !d.allergens.includes('peanuts'))!;
-  const peanutDish = restDishes.find((d) => d.allergens.includes('peanuts'));
+  const safeVeg = restDishes.find((d) => d.isVeg && !d.allergens.includes('peanut'))!;
+  const peanutDish = restDishes.find((d) => d.allergens.includes('peanut'));
   const nonVeg = restDishes.find((d) => !d.isVeg);
 
   addGroupOrderItem(group.code, { memberName: 'Asha', dishId: safeVeg.id, quantity: 1, diet: 'veg', allergens: ['peanuts'] });

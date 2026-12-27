@@ -4,10 +4,10 @@ Order food from any MCP-capable AI assistant (Claude Desktop, Cursor, MCP Inspec
 
 ## What's Inside
 
-- **Twiggy Commerce API** (`src/server/commerce.ts`, `server.ts`): 120 restaurants and 3,000 dishes across 6 cities (Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune), cart isolation per user, ETA calculation (`prepTime + deliveryEtaBase`), closed-restaurant enforcement, password-hashed signup/login (`scrypt`), and an automated order lifecycle simulator (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`).
-- **Twiggy MCP Server** (`src/server/mcpServer.ts`): Remote Streamable HTTP / JSON-RPC server at `/mcp` with Bearer token auth per user, full handshake support (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`), and `structuredContent` responses.
-- **Genie Web Agent** (`src/server/agent.ts`, `src/App.tsx`): Multi-turn tool-calling agent powered by `@google/genai` (`gemini-2.5-flash`) with visible MCP tool-call traces, live cart drawer, restaurant/menu browser, real-time order tracker, and an interactive Evals tab.
-- **Automated Tests & Evals** (`tests/guardrails.test.ts`, `scripts/eval.ts`, `src/server/evals.ts`): 8 unit/integration guardrail tests and a reproducible 25-intent evaluation suite.
+- **Twiggy Commerce API** (`src/server/commerce.ts`, `src/server/dataset.ts`, `server.ts`): Seeded directly from the official `twiggy_genie_v1` dataset (`R001`–`R120`, `D0001`–`D3000`, `intents.json`) across 6 cities (Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune), with Haversine `lat`/`lng` ETA calculation, normalized singular allergens, `vegType` (`veg`/`egg`/`nonveg`) & Jain enforcement, closed-restaurant blocking, password-hashed signup/login (`scrypt`), and an automated order lifecycle simulator (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`).
+- **Twiggy MCP Server** (`src/server/mcpServer.ts`): Remote Streamable HTTP / JSON-RPC server at `/mcp` with Bearer token auth per user, full handshake support (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`), `structuredContent` responses, and prompt-injection stripping on restaurant descriptions.
+- **Genie Web Agent** (`src/server/agent.ts`, `src/App.tsx`): Multi-turn tool-calling agent powered by `@google/genai` (`gemini-2.5-flash`) with streaming SSE replies, visible MCP tool-call traces, UI login/signup modal, live cart drawer, restaurant/menu browser, real-time order tracker, and an interactive Evals tab.
+- **Automated Tests & Evals** (`tests/guardrails.test.ts`, `scripts/eval.ts`, `src/server/evals.ts`): 10 unit/integration guardrail tests and a reproducible 25-intent evaluation suite against the official `intents.json`.
 
 ## Setup & Environment
 
@@ -109,30 +109,30 @@ curl -X POST http://localhost:3000/mcp \
 ## Running Tests & Evaluations
 
 ```bash
-npm test      # 8 guardrail, auth-isolation, filter & confirmation-ID tests
-npm run eval  # 25 sample intents end-to-end against MCP tools
+npm test      # 10 guardrail, dataset-ID, auth-isolation, filter, group & confirmation-ID tests
+npm run eval  # 25 official intents end-to-end against MCP tools
 npm run lint  # TypeScript check (tsc --noEmit)
 ```
 
 ### Honest Evaluation Results (latest local run)
-Note: `npm run eval` exercises the **deterministic MCP tool pipeline** directly (without calling an external LLM API), which is why average latency is ~1 ms and `$0.03` is the *estimated* equivalent Gemini token cost if run through the full LLM agent loop.
+Note: `npm run eval` exercises the **deterministic MCP tool pipeline** directly against the official `twiggy_genie_v1` dataset (without calling an external LLM API), which is why average latency is ~1 ms and `$0.03` is the *estimated* equivalent Gemini token cost if run through the full LLM agent loop.
 
 | Metric | Value |
 | --- | --- |
 | Intents evaluated | 25 |
 | Task success rate | 100.0% (25/25) |
 | Constraint violations | 0 |
-| Average tool calls | 3.9 |
+| Average tool calls | 4.1 |
 | Average latency (tool pipeline) | 1 ms |
 | Estimated LLM cost (if via Gemini Flash) | $0.0300 |
-| Automated unit tests (`npm test`) | 9/9 passing |
+| Automated unit tests (`npm test`) | 10/10 passing |
 
 ## Feature Status
 
 | Area | Status |
 | --- | --- |
-| Auth (`signup`, `login`, `scrypt`, `/api/eval/token`) & per-user isolation | Done |
-| Commerce API (120 restaurants, 3,000 dishes, filters, ETA, lifecycle simulator, closed-restaurant rules) | Done |
+| Auth (`signup`, `login`, `scrypt`, UI Sign In/Up modal, `/api/eval/token`) & per-user isolation | Done |
+| Official `twiggy_genie_v1` dataset (`R001`–`R120`, `D0001`–`D3000`, `intents.json`) + Haversine ETA | Done |
 | MCP server (`/mcp`, 8 exact tools, Bearer auth, `structuredContent`, handshake methods) | Done |
 | Genie web agent (streaming SSE replies, live tool-call trace, live cart drawer) | Done |
 | Preference memory ("Your Usual" 1-click reorder from past orders) | Done |

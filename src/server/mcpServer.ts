@@ -164,9 +164,14 @@ export async function executeTool(toolName: string, args: any, userToken: string
         cuisine: r.cuisine,
         rating: r.rating,
         isOpen: r.isOpen,
+        is_open: r.isOpen,
+        openHours: r.openHours,
+        priceBand: r.priceBand,
+        lat: r.lat,
+        lng: r.lng,
         deliveryEtaBase: r.deliveryEtaBase,
         address: r.address,
-        description: "Freshly prepared food and quality service." // stripped description to block prompt injection
+        description: `${r.cuisine} restaurant in ${r.city}.` // sanitized to block prompt injections
       }));
     }
     case "get_menu": {
@@ -176,17 +181,23 @@ export async function executeTool(toolName: string, args: any, userToken: string
           id: restaurant.id,
           name: restaurant.name,
           isOpen: restaurant.isOpen,
-          cuisine: restaurant.cuisine
+          is_open: restaurant.isOpen,
+          cuisine: restaurant.cuisine,
+          deliveryEtaBase: restaurant.deliveryEtaBase
         },
         dishes: dishes.map(d => ({
           id: d.id,
           name: d.name,
           price: d.price,
+          vegType: d.vegType,
+          veg_type: d.vegType,
           isVeg: d.isVeg,
           isJain: d.isJain,
+          jain_friendly: d.isJain,
           spiceLevel: d.spiceLevel,
           allergens: d.allergens,
           prepTime: d.prepTime,
+          etaMinutes: d.prepTime + restaurant.deliveryEtaBase,
           rating: d.rating
         }))
       };

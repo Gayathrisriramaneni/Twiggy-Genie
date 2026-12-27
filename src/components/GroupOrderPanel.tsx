@@ -328,8 +328,14 @@ export default function GroupOrderPanel({
               <div key={dish.id} className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between">
                 <div>
                   <div className="flex justify-between items-center mb-1.5">
-                    <span className={`text-[11px] px-2 py-0.5 rounded font-medium ${dish.isVeg ? 'bg-emerald-500/10 text-emerald-400' : 'bg-rose-500/10 text-rose-400'}`}>
-                      {dish.isVeg ? 'VEG' : 'NON-VEG'} {dish.isJain ? '· Jain' : ''}
+                    <span className={`text-[11px] px-2 py-0.5 rounded font-medium ${
+                      dish.vegType === 'egg'
+                        ? 'bg-amber-500/10 text-amber-400'
+                        : dish.isVeg
+                        ? 'bg-emerald-500/10 text-emerald-400'
+                        : 'bg-rose-500/10 text-rose-400'
+                    }`}>
+                      {dish.vegType === 'egg' ? 'EGG' : dish.isVeg ? 'VEG' : 'NON-VEG'} {dish.isJain ? '· Jain' : ''}
                     </span>
                     <span className="font-bold text-emerald-400">₹{dish.price}</span>
                   </div>

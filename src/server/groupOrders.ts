@@ -3,7 +3,7 @@
  */
 import crypto from 'crypto';
 import { dishes, restaurants } from './commerce.js';
-import type { Dish } from './dataset.js';
+import { normalizeAllergen, type Dish } from './dataset.js';
 
 export interface GroupOrderItem {
   id: string;
@@ -88,15 +88,18 @@ export function addGroupOrderItem(
   }
 
   const diet = input.diet || 'nonveg';
-  const allergens = (input.allergens || []).map(a => a.trim().toLowerCase()).filter(Boolean);
+  const allergens = Array.from(new Set((input.allergens || []).map(a => normalizeAllergen(a)).filter(Boolean)));
 
   for (const alg of allergens) {
     if (dish.allergens.includes(alg)) {
       throw new Error(`SAFETY BLOCK: "${dish.name}" contains ${input.memberName}'s allergen "${alg}".`);
     }
   }
-  if (diet === 'veg' && !dish.isVeg) {
-    throw new Error(`SAFETY BLOCK: "${dish.name}" is non-veg, violating ${input.memberName}'s veg diet.`);
+  if (diet === 'veg' && dish.vegType !== 'veg') {
+    throw new Error(`SAFETY BLOCK: "${dish.name}" is not veg (${dish.vegType}), violating ${input.memberName}'s veg diet.`);
+  }
+  if (diet === 'eggetarian' && dish.vegType === 'nonveg') {
+    throw new Error(`SAFETY BLOCK: "${dish.name}" is non-veg, violating ${input.memberName}'s eggetarian diet.`);
   }
   if (diet === 'jain' && !dish.isJain) {
     throw new Error(`SAFETY BLOCK: "${dish.name}" is not Jain-friendly for ${input.memberName}.`);
